@@ -1,0 +1,42 @@
+name: BA Tape PKG
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/installer.yml', 'Package.sh']
+permissions:
+  contents: read
+jobs:
+  package:
+    runs-on: macos-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: bash Build.command
+      - run: bash Package.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: BA-Tape-Installer
+          path: BA-Tape-macOS.pkg
+          if-no-files-found: error
+  publish:
+    needs: package
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      actions: read
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: BA-Tape-Installer
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          sha256sum BA-Tape-macOS.pkg > SHA256SUMS.txt
+          gh release create v0.1.0-pkg BA-Tape-macOS.pkg SHA256SUMS.txt \
+            --target "$GITHUB_SHA" --prerelease --title "BA Tape universal AU installer preview" \
+            --notes "Installs BA Tape.component in /Library/Audio/Plug-Ins/Components for all users. Unsigned installer with ad hoc signed AU. Not Apple notarized. macOS may block installation. Keep security protections enabled."
