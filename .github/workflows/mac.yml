@@ -1,13 +1,13 @@
-name: BA Tape universal AU
+name: BA Tape Intel validation
 on:
   workflow_dispatch:
   push:
-    branches: [main]
+    branches: [intel-validation]
 permissions:
   contents: read
 jobs:
   universal:
-    runs-on: macos-15
+    runs-on: macos-15-intel
     timeout-minutes: 35
     steps:
       - uses: actions/checkout@v4
