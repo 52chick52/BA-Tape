@@ -1,0 +1,37 @@
+name: Publish validated BA Tape preview
+on:
+  workflow_run:
+    workflows: ["BA Tape universal AU", "BA Tape Intel validation"]
+    types: [completed]
+    branches: [main, intel-validation]
+permissions:
+  actions: read
+  contents: write
+concurrency: ba-tape-preview
+jobs:
+  preview:
+    if: >-
+      github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.event == 'push' &&
+      github.event.workflow_run.head_repository.full_name == github.repository
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: BA-Tape-macOS
+          github-token: ${{ github.token }}
+          run-id: ${{ github.event.workflow_run.id }}
+      - name: Release first validated build
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          SOURCE: ${{ github.event.workflow_run.head_sha }}
+        run: |
+          set -eu
+          if gh release view v0.1.0-preview >/dev/null 2>&1; then exit 0; fi
+          unzip -t BA-Tape-macOS.zip
+          unzip -Z1 BA-Tape-macOS.zip | grep -Fx 'BA Tape.component/Contents/MacOS/BA Tape'
+          sha256sum BA-Tape-macOS.zip > SHA256SUMS.txt
+          gh release create v0.1.0-preview BA-Tape-macOS.zip SHA256SUMS.txt \
+            --target "$SOURCE" --prerelease --title 'BA Tape 0.1.0 · Universal AU preview' \
+            --notes 'Intel and Apple Silicon Audio Unit. Passed DSP checks and auval on the build runner. Ad hoc signed, not notarized. macOS may block the download. Keep security protections enabled. See INSTALL.txt for installation. Logic Pro testing is outstanding.'
