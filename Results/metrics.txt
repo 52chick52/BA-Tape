@@ -1,0 +1,4 @@
+IM3 pair dBc 0 -16.25278529324729
+IM3 pair dBc 1 -39.018715723430645
+calibration relative error 0.125 -200.0
+calibration relative error 4 -200.0

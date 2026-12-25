@@ -1,0 +1,11 @@
+BA Tape - universal Audio Unit test build
+
+Quit Logic Pro. Unzip the download. If it contains BA-Tape-macOS.zip, unzip that too.
+In Finder press Shift-Command-G and enter
+~/Library/Audio/Plug-Ins/Components
+Copy BA Tape.component there. Back up any older copy first.
+Open Logic Pro and select Audio FX > Audio Units > BA > BA Tape.
+
+This test build is ad hoc signed and has not been notarized by Apple.
+If macOS blocks it, leave security protections enabled and use a local
+source build or wait for a Developer ID signed and notarized release.

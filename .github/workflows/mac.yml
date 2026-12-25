@@ -1,0 +1,33 @@
+name: BA Tape universal AU
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  universal:
+    runs-on: macos-15
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Build both architectures, run DSP tests and validate AU
+        run: bash Build.command
+      - name: Package macOS component
+        run: |
+          mkdir package
+          ditto "build/BATape_artefacts/Release/AU/BA Tape.component" "package/BA Tape.component"
+          cp INSTALL.txt package/
+          ditto -c -k package BA-Tape-macOS.zip
+          unzip -t BA-Tape-macOS.zip
+      - uses: actions/upload-artifact@v4
+        id: download
+        with:
+          name: BA-Tape-macOS
+          path: BA-Tape-macOS.zip
+          compression-level: 0
+          if-no-files-found: error
+      - name: Link download
+        run: echo '[Download BA Tape for Intel and Apple Silicon](${{ steps.download.outputs.artifact-url }})' >> "$GITHUB_STEP_SUMMARY"
