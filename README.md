@@ -2,9 +2,19 @@
 
 ![The JUCE editor processing a stereo sine through Vocal Density](BA-Tape.png)
 
-This is a source release. The processor and editor have been exercised on x86-64 Linux. The macOS AU target still needs an Apple build, validation and listening tests. There is no signed, notarized installer in this archive.
+## Intel Mac installation
 
-## Build and install on your Mac
+Open [GitHub Releases](https://github.com/52chick52/BA-Tape/releases). For the Intel AU, look for **BA-Tape-macOS.pkg**. If that file is absent, the installer has not yet been published. GitHub's source archives and the DSP reports do not install a plug-in.
+
+1. Quit Logic Pro. Open **BA-Tape-macOS.pkg** and follow Installer. This preview targets Intel macOS 12 or later, including Sequoia.
+2. Open Logic and select **Audio FX → Audio Units → BA → BA Tape**. For a missing entry, use **Logic Pro → Settings → Plug-in Manager**, select BA Tape, then **Reset & Rescan Selection**.
+3. Start on a spare project. The preview still needs hands-on checks in Logic Pro 11.2. See the [quick manual](#quick-manual) below.
+
+The component has an ad hoc signature. The package is unsigned and Apple has not notarized it. macOS can block installation. Keep system security enabled. See [Apple's guidance](https://support.apple.com/en-us/102445) for reviewing a specific download. If the origin or the warning is unclear, stop and wait for a signed release.
+
+The package places the component in `/Library/Audio/Plug-Ins/Components`. Back up any existing BA Tape component before updating. A user copy in `~/Library/Audio/Plug-Ins/Components` can take precedence. Keep just one installed copy. To uninstall, quit Logic and move only `BA Tape.component` out of the relevant Components folder.
+
+## Optional local build for developers
 
 1. Quit Logic. Install Apple's Xcode Command Line Tools by running `xcode-select --install` in Terminal if needed. Install [CMake](https://cmake.org/download/) in Applications. Use version 3.22 or newer.
 2. Unzip the folder. Open Terminal, type `cd ` including the space, drag the unzipped folder into Terminal and press Return.
@@ -13,7 +23,9 @@ This is a source release. The processor and editor have been exercised on x86-64
 
 The script backs up a previous local component under `~/Library/Application Support/BA Tape/Backups`. To uninstall, quit Logic, use Finder's Go to Folder with `~/Library/Audio/Plug-Ins/Components`, and move only `BA Tape.component` to the Trash. A previous backup can be copied back and renamed to that exact filename.
 
-The GitHub Actions workflow on pushes to main and manual runs runs the local build and AU validation on macOS 15. Its artifact is for engineering checks. For public distribution, sign with Developer ID, notarize and staple a distribution package, and verify it on a clean Mac. Local ad hoc signing does not provide distribution trust.
+## How the package is checked
+
+The [installer workflow](.github/workflows/installer.yml) builds an x86_64 Release with a macOS 12 deployment target and JUCE 8.0.6. It checks the DSP and editor, verifies the AU identifier and architecture, stages a non-relocatable system component and inspects the package. The job installs the package on the runner, compares the installed executable with the signed build, runs Apple's validator and renders mono and stereo through the registered AU. Publication requires these checks to pass. The preview release includes a SHA-256 checksum and logs. A separate [Linux job](.github/workflows/dsp.yml) can check the portable audio core while Mac capacity is unavailable.
 
 ## Quick manual
 
@@ -40,7 +52,17 @@ ctest --test-dir check --output-on-failure
 python3 Tests/analyse.py ./check/measure > Results/metrics.txt
 ```
 
-Python requires NumPy for the offline analysis only. For the JUCE editor and session test, configure with PLUGIN enabled, then build target `smoke` and run `./build/smoke > Results/editor.csv` from the source directory. This refreshes the screenshot. Use a single-configuration CMake generator. On Linux the additional plug-in compile target is BATape_VST3. Install the standard JUCE Linux development packages. To use a local JUCE checkout, configure with `-DFETCHCONTENT_SOURCE_DIR_JUCE=/absolute/path/to/JUCE`.
+Python requires NumPy for the offline analysis only. For JUCE checks configure with PLUGIN enabled and build the explicit test targets. Run the following from a new build directory to keep generated screenshots separate from the repository.
+
+```sh
+cmake -S .. -B . -DCMAKE_BUILD_TYPE=Release
+cmake --build . --target smoke recall verifyfft --parallel 3
+./recall
+./verifyfft > fft.csv
+./smoke > editor.csv
+```
+
+The recall test covers all factory programs and compensated transparency. The FFT test compares analyser bins with an independent Fourier sum. The smoke test saves an editor snapshot and benchmarks closed and open editors. Use a single-configuration CMake generator. On Linux the additional plug-in compile target is BATape_VST3. Install the standard JUCE Linux development packages. To use a local JUCE checkout, configure with `-DFETCHCONTENT_SOURCE_DIR_JUCE=/absolute/path/to/JUCE`.
 
 JUCE 8 is available under AGPLv3 or a commercial licence. Review [JUCE's terms and third-party notices](https://github.com/juce-framework/JUCE/blob/8.0.6/LICENSE.md) and meet the applicable licensing obligations before distributing any build. JUCE source is fetched at build time with SHA-256 verification. No third-party tape implementation is included.
 

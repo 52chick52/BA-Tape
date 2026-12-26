@@ -1,11 +1,27 @@
-BA Tape - universal Audio Unit test build
+BA Tape 0.1.0 preview for Logic Pro
 
-Quit Logic Pro. Unzip the download. If it contains BA-Tape-macOS.zip, unzip that too.
-In Finder press Shift-Command-G and enter
-~/Library/Audio/Plug-Ins/Components
-Copy BA Tape.component there. Back up any older copy first.
-Open Logic Pro and select Audio FX > Audio Units > BA > BA Tape.
+Intel installer
 
-This test build is ad hoc signed and has not been notarized by Apple.
-If macOS blocks it, leave security protections enabled and use a local
-source build or wait for a Developer ID signed and notarized release.
+1. Quit Logic Pro. If updating, back up your previous BA Tape.component.
+2. Open BA-Tape-macOS.pkg and follow the Installer prompts.
+3. Open Logic. Select Audio FX > Audio Units > BA > BA Tape.
+4. Play a loud section. Wait for SET, then try Track with 25% Drive.
+
+The installer uses /Library/Audio/Plug-Ins/Components. Keep only one
+copy of BA Tape.component. A previous manual installation in your
+home folder may take precedence.
+
+If BA Tape is missing, open Logic Pro > Settings > Plug-in Manager.
+Select BA Tape and choose Reset & Rescan Selection.
+
+This preview has an unsigned installer and an ad hoc signed plug-in.
+Apple has not notarized it. Leave macOS security protections enabled.
+If blocked, follow Apple's guidance for reviewing a specific download
+at https://support.apple.com/en-us/102445 or wait for a signed build.
+
+Optional universal component ZIP for developers
+
+For the separate component archive only, unzip it and use Finder's
+Go to Folder command to open ~/Library/Audio/Plug-Ins/Components.
+With Logic closed, put BA Tape.component there instead of installing
+the Intel package. Back up any older copy first.

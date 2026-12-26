@@ -4,7 +4,7 @@ on:
     inputs:
       runner:
         type: choice
-        options: [macos-15-intel, macos-26-intel]
+        options: [macos-15-intel, macos-26-intel, macos-15, macos-26]
         default: macos-15-intel
   push:
     branches: [main]
@@ -16,7 +16,7 @@ concurrency:
   cancel-in-progress: false
 jobs:
   package:
-    runs-on: ${{ inputs.runner || 'macos-15-intel' }}
+    runs-on: ${{ inputs.runner || 'macos-26-intel' }}
     timeout-minutes: 40
     defaults:
       run:
@@ -28,13 +28,20 @@ jobs:
       - uses: actions/checkout@v5
         with:
           persist-credentials: false
-      - name: Check native Intel environment
+      - name: Check x86_64 execution and record the build machine
         run: |
-          sw_vers
-          test "$(uname -m)" = x86_64
-          xcodebuild -version
-          cmake --version
-      - name: Test the DSP on Intel before building JUCE
+          {
+            echo "Build hardware: $(uname -m)"
+            sw_vers
+            xcodebuild -version
+            cmake --version
+          } | tee environment.txt
+          if [[ "$(uname -m)" != "x86_64" ]]; then
+            echo "Intel tests and benchmarks run through preinstalled Rosetta." | tee -a environment.txt
+            test "$(arch -x86_64 /usr/bin/uname -m)" = x86_64
+            lipo /usr/bin/auvaltool -verify_arch x86_64
+          fi
+      - name: Test the Intel DSP binary before building JUCE
         run: |
           cmake -S . -B dsp -DPLUGIN=OFF -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES=x86_64 -DCMAKE_OSX_DEPLOYMENT_TARGET=12.0
           cmake --build dsp --target measure --parallel 3
@@ -45,8 +52,11 @@ jobs:
           cmake --build build --config Release --target BATape_AU --parallel 3
       - name: Check recall, bypass, bounce, FFT and editor CPU
         run: |
-          cmake --build build --config Release --target smoke --parallel 3
+          cmake --build build --config Release --target smoke recall verifyfft --parallel 3
           cd build
+          ./recall | tee ../recall.txt
+          ./verifyfft > ../fft.csv
+          test "$(wc -l < ../fft.csv)" -eq 193
           ./smoke | tee ../editor.csv
       - name: Sign locally, build and inspect the installer
         run: |
@@ -64,7 +74,9 @@ jobs:
           cmp "$au/Contents/MacOS/BA Tape" "build/BATape_artefacts/Release/AU/BA Tape.component/Contents/MacOS/BA Tape"
           killall -9 AudioComponentRegistrar || true
           sleep 3
-          arch -x86_64 /usr/bin/auval -v aufx BaTp BaAu | tee auval.txt
+          validator=/usr/bin/auval
+          if [[ "$(uname -m)" != x86_64 ]]; then validator=/usr/bin/auvaltool; fi
+          arch -x86_64 "$validator" -v aufx BaTp BaAu | tee auval.txt
           grep -q 'AU VALIDATION SUCCEEDED' auval.txt
       - name: Render the installed AU in mono and stereo
         run: |
@@ -80,6 +92,9 @@ jobs:
             core.log
             editor.csv
             render.txt
+            environment.txt
+            recall.txt
+            fft.csv
           if-no-files-found: error
   publish:
     needs: package
@@ -98,6 +113,6 @@ jobs:
           GH_REPO: ${{ github.repository }}
         run: |
           sha256sum -c SHA256SUMS.txt
-          gh release create v0.1.0-pkg BA-Tape-macOS.pkg SHA256SUMS.txt auval.txt render.txt editor.csv core.log \
+          gh release create v0.1.0-pkg BA-Tape-macOS.pkg SHA256SUMS.txt auval.txt render.txt editor.csv core.log environment.txt recall.txt fft.csv \
             --target "$GITHUB_SHA" --prerelease --title "BA Tape 0.1.0 · Intel Audio Unit" \
-            --notes "Quit Logic, open BA-Tape-macOS.pkg, then reopen Logic. Select Audio FX → Audio Units → BA → BA Tape. This Intel build targets macOS 12 or later. The installed AU passed Apple auval and mono/stereo render checks on the build Mac. The installer is unsigned and the component is ad hoc signed. No Apple notarization. Keep macOS protections enabled. Logic Pro testing and listening evaluation are still pending."
+            --notes "Quit Logic, open BA-Tape-macOS.pkg, then reopen Logic. Select Audio FX → Audio Units → BA → BA Tape. This Intel build targets macOS 12 or later. See environment.txt for the test hardware. The installed AU passed Apple auval and mono/stereo render checks on the build Mac. The installer is unsigned and the component is ad hoc signed. No Apple notarization. Keep macOS protections enabled. Logic Pro testing and listening evaluation are still pending."

@@ -2,7 +2,7 @@
 
 ## What was measured
 
-These are synthetic signal tests on Linux x86-64. The JUCE smoke test exercised the C++ processor and offscreen editor directly. No recording of a particular machine was used. There has been no subjective evaluation of the presets, listening panel, Apple SDK build, Logic Pro 11.2 run, physical Intel Mac benchmark or notarization.
+These are synthetic signal tests on Linux x86-64. The JUCE smoke test exercised the C++ processor and offscreen editor directly. No recording of a particular machine was used. The tables cover the portable processor. For Apple builds and AU validation, check the corresponding release logs. Testing in Logic Pro 11.2 on a physical 2018 MacBook Pro, musical listening tests and notarization remain outstanding.
 
 ### Signal model
 
@@ -60,8 +60,12 @@ Close unused editors in large sessions. [Core-only measurements](Results/core.cs
 ### Research scope
 
 - [Parker, Zavalishin and Le Bivic, DAFx 2016](https://dafx16.vutbr.cz/dafxpapers/20-DAFx-16_paper_41-PN.pdf). Reviewed the continuous-time convolution approach, first antiderivative, delay and filtering trade-offs.
-- [Jiles–Atherton overview and references](https://en.wikipedia.org/wiki/Jiles%E2%80%93Atherton_model). Used for conceptual comparison of magnetic state and material-dependent parameters.
-- [Chowdhury's publication link](https://github.com/jatinchowdhury18/AnalogTapeModel#physical-modeling-for-analog-tape-machines) identifies the [2019 tape paper](https://www.dafx.de/paper-archive/2019/DAFx2019_paper_3.pdf). Its full text and the [2023 piecewise polynomial paper](https://www.dafx.de/paper-archive/2023/DAFx23_paper_61.pdf) could not be retrieved during this build. No source code was taken from those projects. The knees here are analytic functions.
+- [Chowdhury, DAFx 2019, author PDF](https://github.com/jatinchowdhury18/AnalogTapeModel/blob/master/Paper/420_paper.pdf). The paper separates the record head, history-dependent magnetisation and playback losses. The full Jiles–Atherton treatment uses physical parameters for pinning, coupling and the reversible fraction. This project uses a relaxing state and record/playback emphasis for the nonlinear difference. It does not solve those material equations or reproduce a measured tape machine.
+- [Werner and Azelborn, DAFx 2023, proceedings](https://dafx23.create.aau.dk/wp-content/uploads/2023/09/DAFX23_Proceedings.pdf), “Antialiasing Piecewise Polynomial Waveshapers.” The paper treats antiderivatives across piecewise segments. Here the two analytic curves have continuous primitives, so the rationalised difference needs no segment lookup. No third-party tape source was incorporated.
+
+### Extended verification
+
+[Clang 18 on Ubuntu](https://github.com/52chick52/BA-Tape/actions/runs/51872766985) passed CTest and the NumPy signal checks. Separate JUCE processor tests on Linux checked all 16 program states including Default, calibration recall, a 5,120-frame offline comparison per program, 48 dry-path rate/layout/quality combinations and blocks from 1 to 8,192 frames. A separate analyser test compared the input and residual third-harmonic bins to a direct Hann-windowed transform across 192 cases. It used opposite-polarity stereo, different Mix and Output values and disabled Auto Gain. The absolute tolerance was 0.00001 linear amplitude. See [recall.cpp](Tests/recall.cpp) and [verifyfft.cpp](Tests/verifyfft.cpp).
 
 ### Release checks outstanding
 
@@ -70,3 +74,7 @@ On macOS Sequoia, run the build script, inspect both binary slices, run auval an
 ### Build verification
 
 CMake 3.31.6 configured the dependency-free tests and the JUCE 8.0.6 Linux project. Both project translation units compiled with the generated build rules. The offscreen smoke executable was linked directly against locally compiled JUCE modules. The core CTest passed. The DSP harness also passed GCC AddressSanitizer and UndefinedBehaviorSanitizer with leak detection disabled. LeakSanitizer could not operate under process tracing. No leak-test result is claimed.
+
+### Fresh CPU run
+
+[Repeat CPU measurements](Results/editor-linux-recheck.csv) used all JUCE 8.0.6 modules and the processor compiled at -O3 with GCC 14.2 on an AMD EPYC 9V74 Linux virtual machine. At 2× the single stereo instance took 1.36% with the editor closed and 8.19% with it open. Forty mono instances took 31.60% closed and 349.36% with every editor painting in sequence. This is elapsed time relative to one second of audio, including editor work when open. Host scheduling and hardware affect these short runs.
