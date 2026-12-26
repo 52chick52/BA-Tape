@@ -67,9 +67,22 @@ Close unused editors in large sessions. [Core-only measurements](Results/core.cs
 
 [Clang 18 on Ubuntu](https://github.com/52chick52/BA-Tape/actions/runs/51872766985) passed CTest and the NumPy signal checks. Separate JUCE processor tests on Linux checked all 16 program states including Default, calibration recall, a 5,120-frame offline comparison per program, 48 dry-path rate/layout/quality combinations and blocks from 1 to 8,192 frames. A separate analyser test compared the input and residual third-harmonic bins to a direct Hann-windowed transform across 192 cases. It used opposite-polarity stereo, different Mix and Output values and disabled Auto Gain. The absolute tolerance was 0.00001 linear amplitude. See [recall.cpp](Tests/recall.cpp) and [verifyfft.cpp](Tests/verifyfft.cpp).
 
+### Intel AU validation
+
+[Build 51935351879](https://github.com/52chick52/BA-Tape/actions/runs/51935351879) ran on a native x86_64 macOS 26.7.3 runner with Xcode 26.6 and CMake 4.4.3. It compiled the Intel AU with a macOS 12.0 deployment target, passed CTest, recalled all 16 program states, checked the analyser and installed the preview package. Apple’s auval passed for aufx BaTp BaAu. At 48 kHz each of mono and stereo passed 500 latency-aligned dry blocks, including samples over 0 dBFS. Both produced a −36.05 dBFS third harmonic from a driven 1 kHz tone. The [release assets](https://github.com/52chick52/BA-Tape/releases/tag/v0.1.0-pkg) include the logs and SHA-256 checksum. The downloaded package matched the checksum and contained the x86_64 AU in the expected system location.
+
+[Mac CPU measurements](Results/intel-mac.csv) use the same serial processor and offscreen editor test as the Linux runs. The following figures are closed / all editors open, as a percentage of one core. The 8× setting exceeded the serial audio time budget for 40 mono instances with editors closed. Start with 2× and close unused editors. These are short benchmarks on a hosted Intel Mac, with no guarantee of a specific Logic track count.
+
+| Quality | 1 stereo | 10 mono | 24 mono | 40 mono |
+|---|---:|---:|---:|---:|
+| 1× | 1.05 / 10.72 | 5.14 / 113.45 | 11.96 / 288.40 | 17.84 / 591.45 |
+| 2× | 1.82 / 12.99 | 10.25 / 118.37 | 22.35 / 262.76 | 29.51 / 463.51 |
+| 4× | 2.65 / 11.04 | 14.07 / 91.25 | 28.61 / 261.56 | 51.90 / 449.00 |
+| 8× | 5.75 / 19.84 | 24.29 / 106.06 | 55.12 / 284.89 | 105.01 / 568.18 |
+
 ### Release checks outstanding
 
-On macOS Sequoia, run the build script, inspect both binary slices, run auval and rescan in Logic Pro 11.2. Repeat validation natively on Intel and Apple Silicon. Confirm host program listing, automation, Retina resizing, transport stop, session recall and host latency compensation with parallel dry tracks. Bounce identical pre-rolled sections offline and in real time, including bypass changes. Test 32–1024 frame buffers under realistic project load. Audition and refine every preset with level-matched vocals, bass, guitars, drums and full mixes. Complete Developer ID signing, notarization and a clean-machine installation test before distributing binaries.
+Install the published Intel package on macOS Sequoia and rescan it in Logic Pro 11.2. A universal build would need separate validation of both architectures. Confirm host program listing, automation, Retina resizing, transport stop, session recall and host latency compensation with parallel dry tracks. Bounce identical pre-rolled sections offline and in real time, including bypass changes. Test 32–1024 frame buffers under realistic project load. Audition and refine every preset with level-matched vocals, bass, guitars, drums and full mixes. Complete Developer ID signing, notarization and a clean-machine installation test before distributing binaries.
 
 ### Build verification
 

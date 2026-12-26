@@ -4,7 +4,9 @@
 
 ## Intel Mac installation
 
-Open [GitHub Releases](https://github.com/52chick52/BA-Tape/releases). For the Intel AU, look for **BA-Tape-macOS.pkg**. If that file is absent, the installer has not yet been published. GitHub's source archives and the DSP reports do not install a plug-in.
+**[Download BA Tape 0.1.0 for Intel Mac (.pkg)](https://github.com/52chick52/BA-Tape/releases/download/v0.1.0-pkg/BA-Tape-macOS.pkg)** · [Checksum and validation logs](https://github.com/52chick52/BA-Tape/releases/tag/v0.1.0-pkg)
+
+[Build 51935351879](https://github.com/52chick52/BA-Tape/actions/runs/51935351879) installed this package on Intel macOS 26.7.3 and passed Apple AU validation plus mono and stereo render tests. This is an Intel-only preview. The minimum macOS deployment target is 12.0.
 
 1. Quit Logic Pro. Open **BA-Tape-macOS.pkg** and follow Installer. This preview targets Intel macOS 12 or later, including Sequoia.
 2. Open Logic and select **Audio FX → Audio Units → BA → BA Tape**. For a missing entry, use **Logic Pro → Settings → Plug-in Manager**, select BA Tape, then **Reset & Rescan Selection**.
