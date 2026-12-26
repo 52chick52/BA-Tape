@@ -1,0 +1,37 @@
+name: BA Tape DSP checks
+on:
+  workflow_dispatch:
+  push:
+    paths: ['.github/workflows/dsp.yml', 'Source/**', 'Tests/**', 'CMakeLists.txt']
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  dsp:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - name: Build the audio core and run the test suite
+        shell: bash
+        run: |
+          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DPLUGIN=OFF -DCMAKE_CXX_COMPILER=clang++
+          cmake --build build --target measure --parallel 2
+          ctest --test-dir build --output-on-failure -V | tee core.log
+      - name: Check harmonic distortion, aliasing, transients and calibration
+        shell: bash
+        run: |
+          python3 -m venv build/env
+          build/env/bin/python -m pip install --only-binary=:all: numpy==2.2.6
+          cd build
+          env/bin/python ../Tests/analyse.py ./measure | tee signals.log
+      - uses: actions/upload-artifact@v6
+        with:
+          name: BA-Tape-DSP-only
+          path: |
+            core.log
+            build/signals.log
+            build/Results/*.csv
+          if-no-files-found: error
