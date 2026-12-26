@@ -3,6 +3,9 @@
 #include <array>
 #include <cmath>
 #include <atomic>
+#if defined(__SSE2__)
+#include <emmintrin.h>
+#endif
 namespace ba {
 constexpr int latency = 40;
 struct Params {
@@ -31,12 +34,10 @@ struct Ramp {
     }
 };
 struct Kernel {
-    int factor = 1, n = 1;
+    static constexpr int taps(int q) { return 17 + 8 * q; }
     float h[8][41]{}, decimate[8][41]{};
     void init(int q) {
-        factor = 1 << q;
-        int r = 8 + 4 * q;
-        n = 2 * r + 1;
+        const int factor = 1 << q, n = taps(q), r = n / 2;
         for (int p = 0; p < factor; p++) {
             double sum = 0;
             for (int k = 0; k < n; k++) {
@@ -66,7 +67,22 @@ struct Channel {
     float dry[64]{}, low = 0, mid = 0, mag = 0, prev = 0, root = 1, last = 0, soft = 1;
     float record[128]{}, delta[8][128]{}, pad[64]{};
     float lfState = 0, playback = 0, preDry = 0, preWet = 0;
-    static float dot(const float *a, const float *b, int n) {
+    // Each phase contains 4k + 1 taps. Sum in the original four-lane
+    // order so the accelerated path preserves the existing FIR response.
+    template <int N> static float dot(const float *a, const float *b) {
+        constexpr int n = N;
+        static_assert((N - 1) % 4 == 0);
+#if defined(__SSE2__)
+        // Read the newest scalar separately to avoid a store-forwarding stall.
+        auto rest = _mm_slli_si128(_mm_castps_si128(_mm_loadu_ps(b + 1)), 4);
+        auto start = _mm_move_ss(_mm_castsi128_ps(rest), _mm_load_ss(b));
+        auto sum = _mm_mul_ps(start, _mm_loadu_ps(a));
+        for (int i = 4; i < n - 1; i += 4)
+            sum = _mm_add_ps(sum, _mm_mul_ps(_mm_loadu_ps(a + i), _mm_loadu_ps(b + i)));
+        alignas(16) float lane[4];
+        _mm_store_ps(lane, sum);
+        return (lane[0] + lane[1]) + (lane[2] + lane[3]) + a[n - 1] * b[n - 1];
+#else
         float s0 = 0, s1 = 0, s2 = 0, s3 = 0;
         for (int i = 0; i < n - 1; i += 4) {
             s0 += a[i] * b[0];
@@ -76,20 +92,23 @@ struct Channel {
             b += 4;
         }
         return (s0 + s1) + (s2 + s3) + a[n - 1] * b[0];
+#endif
     }
+    template <int Q>
     float process(float x, int pos, const Kernel &f, const Model &m, float bass, float treble) {
+        constexpr int factor = 1 << Q, taps = Kernel::taps(Q);
         low += bass * (x - low);
         mid += treble * (x - mid);
         float u = x + m.hf * (x - mid) + m.lf * low;
         int j = 63 - pos;
         record[j] = record[j + 64] = u;
         float y = 0;
-        for (int p = 0; p < f.factor; p++) {
-            float a = f.factor == 1 ? u : dot(f.h[p], record + j, f.n);
+        for (int p = 0; p < factor; p++) {
+            float a = factor == 1 ? u : dot<taps>(f.h[p], record + j);
             // Relaxing remanence in the effective field. Subtract the
             // unit-slope branch before decimation to keep dry phase exact.
-            float magBefore = mag;
-            float z = a * m.field * (1 + m.memory * mag * mag);
+            float memoryGain = 1 + m.memory * mag * mag;
+            float z = a * m.field * memoryGain;
             float r = std::sqrt(1 + z * z);
             float s = z / r;
             mag += m.relax * (s - mag);
@@ -99,26 +118,26 @@ struct Channel {
             root = r;
             prev = z;
             soft = r2;
-            if (f.factor == 1) {
+            if (factor == 1) {
                 float current = d;
                 d = .5f * (d + last);
                 last = current;
             }
-            float residual = d * m.depth / (m.field * (1 + m.memory * magBefore * magBefore));
-            if (f.factor == 1)
+            float residual = d * m.depth / (m.field * memoryGain);
+            if (factor == 1)
                 y = residual;
             else {
                 delta[p][j] = delta[p][j + 64] = residual;
-                y += dot(f.decimate[p], delta[p] + j, f.n);
+                y += dot<taps>(f.decimate[p], delta[p] + j);
             }
         }
         float shelf = m.hf * (1 - treble);
         float decoded =
-            (y / f.factor + shelf * playback - m.lf * (1 - bass) * lfState) / (1 + shelf + m.lf * bass);
+            (y / factor + shelf * playback - m.lf * (1 - bass) * lfState) / (1 + shelf + m.lf * bass);
         lfState += bass * (decoded - lfState);
         playback += treble * (decoded - playback);
         pad[pos] = decoded;
-        return pad[(pos + 64 - latency + (f.factor == 1 ? 1 : f.n - 1)) & 63];
+        return pad[(pos + 64 - latency + (factor == 1 ? 1 : taps - 1)) & 63];
     }
 };
 struct Frame {
@@ -132,6 +151,16 @@ class Tape {
     double sum = 0, energy = 0, ref = 0, wet = 0;
     float bass = 0, treble = 0, weight = 0, relax[4]{}, smooth = 0, correction = 1, goal = 1;
     bool first = true, sleeping = true;
+    Model modelFor(float d, float m, float cal) const {
+        float intensity = d * d;
+        return {cal * (.55f + d * (2.5f - 1.4f * m) + intensity * (16 - 13 * m)),
+                d * (.52f - .35f * m),
+                d * (.22f - .32f * m),
+                d * (.17f - .105f * m),
+                .08f + .68f * m,
+                d * (1.65f - .65f * d) * (1 - .45f * m),
+                relax[q]};
+    }
     void learn(float power) {
         sum += power;
         if (++count < window)
@@ -139,14 +168,78 @@ class Tape {
         if (sum > window * 1.e-6) {
             energy += sum;
             if (++active >= 75) {
-                float g = std::clamp(.12589254f / std::sqrt(float(energy / (active * window))), .0630957f,
-                                     15.84893f);
+                float g = std::clamp(.12589254f / std::sqrt(float(energy / (active * window))),
+                                     .0630957f, 15.84893f);
                 learned.store(g);
                 trim.set(g, slew * 16);
             }
         }
         sum = 0;
         count = 0;
+    }
+
+    template <int Q>
+    void apply(float *const *data, int i, int channels, const Model &model, Frame &frame, float ag,
+               float matchDepth, float blend, float g) {
+        float a = 0, b = 0;
+        for (int c = 0; c < channels; c++) {
+            auto &v = ch[c];
+            float x = frame.input[c], r = v.process<Q>(data[c][i], pos, bank[Q], model, bass, treble);
+            frame.added[c] = r;
+            float y = x + r;
+            float dx = x + .55f * (x - v.preDry), dy = y + .55f * (y - v.preWet);
+            v.preDry += weight * (x - v.preDry);
+            v.preWet += weight * (y - v.preWet);
+            a += dx * dx;
+            b += dy * dy;
+        }
+        ref += smooth * (a - ref);
+        wet += smooth * (b - wet);
+        if (!(pos & 31) && ref > 1.e-7 && wet > 1.e-10)
+            goal = std::clamp(float(std::sqrt(ref / wet)), .5f, 6.f);
+        correction += smooth * (goal - correction);
+        float match = 1 + ag * (correction - 1) * matchDepth;
+        for (int c = 0; c < channels; c++) {
+            float x = frame.input[c];
+            // Reference is x through identical gain and linear bypass.
+            frame.added[c] *= blend * match;
+            data[c][i] = g * (x * (1 + blend * (match - 1)) + frame.added[c]);
+            frame.added[c] *= g;
+        }
+    }
+    // Fixed controls are by far the most common case during playback.
+    // Derive the model once per buffer and specialise the filter and layout.
+    template <int C, int Q, class Sink> void render(float *const *data, int samples, Sink &sink) {
+        const Model model = modelFor(drive.v, master.v, trim.v);
+        const float matchDepth = std::min(1.f, drive.v * 10);
+        const float blend = mix.v * std::min(1.f, drive.v * 25);
+        const float g = out.v, ag = automatic.v;
+        for (int i = 0; i < samples; i++) {
+            Frame frame;
+            for (int c = 0; c < C; c++) {
+                ch[c].dry[pos] = data[c][i];
+                frame.input[c] = ch[c].dry[(pos + 64 - latency) & 63];
+            }
+            apply<Q>(data, i, C, model, frame, ag, matchDepth, blend, g);
+            sink(frame);
+            pos = (pos + 1) & 63;
+        }
+    }
+    template <int C, class Sink> void steady(float *const *data, int samples, Sink &sink) {
+        switch (q) {
+        case 0:
+            render<C, 0>(data, samples, sink);
+            break;
+        case 1:
+            render<C, 1>(data, samples, sink);
+            break;
+        case 2:
+            render<C, 2>(data, samples, sink);
+            break;
+        case 3:
+            render<C, 3>(data, samples, sink);
+            break;
+        }
     }
 
   public:
@@ -174,7 +267,7 @@ class Tape {
         goal = correction = 1;
     }
     template <class Sink> void run(float *const *data, int channels, int samples, Params t, Sink sink) {
-        float recall = request.exchange(-1);
+        float recall = request.load() < 0 ? -1 : request.exchange(-1);
         if (recall >= 0) {
             learned.store(recall);
             active = count = 0;
@@ -193,9 +286,33 @@ class Tape {
         drive.set(t.drive, n);
         mix.set(t.mix, n);
         master.set(t.master, n);
-        out.set(std::pow(10.f, t.output * .05f), n);
+        out.set(t.output == 0.f ? 1.f : std::pow(10.f, t.output * .05f), n);
         automatic.set(t.automatic, n);
         fade.set(q == t.quality ? 1 : 0, slew);
+        // Keep learning, fades, retuning and automation on the per-sample path.
+        // Only the stable path may cache the controls and skip calibration.
+        const bool moving = drive.left || master.left || out.left || automatic.left || trim.left ||
+                            mix.left || fade.left || hold || q != t.quality;
+        const bool dry = !(drive.v > 0 && mix.v > 0);
+        if (!learning && !moving && sleeping == dry) {
+            if (sleeping) {
+                const float g = out.v;
+                for (int i = 0; i < samples; i++) {
+                    Frame frame;
+                    for (int c = 0; c < channels; c++) {
+                        ch[c].dry[pos] = data[c][i];
+                        frame.input[c] = ch[c].dry[(pos + 64 - latency) & 63];
+                        data[c][i] = frame.input[c] * g;
+                    }
+                    sink(frame);
+                    pos = (pos + 1) & 63;
+                }
+            } else if (channels == 1)
+                steady<1>(data, samples, sink);
+            else
+                steady<2>(data, samples, sink);
+            return;
+        }
         for (int i = 0; i < samples; i++) {
             if (fade.v == 0 && q != t.quality) {
                 q = t.quality;
@@ -236,38 +353,21 @@ class Tape {
             }
             sleeping = !on;
             if (on) {
-                float intensity = d * d;
-                Model model{cal * (.55f + d * (2.5f - 1.4f * m) + intensity * (16 - 13 * m)),
-                            d * (.52f - .35f * m),
-                            d * (.22f - .32f * m),
-                            d * (.17f - .105f * m),
-                            .08f + .68f * m,
-                            d * (1.65f - .65f * d) * (1 - .45f * m),
-                            relax[q]};
-                float a = 0, b = 0;
-                for (int c = 0; c < channels; c++) {
-                    auto &v = ch[c];
-                    float x = frame.input[c], r = v.process(data[c][i], pos, bank[q], model, bass, treble);
-                    frame.added[c] = r;
-                    float y = x + r;
-                    float dx = x + .55f * (x - v.preDry), dy = y + .55f * (y - v.preWet);
-                    v.preDry += weight * (x - v.preDry);
-                    v.preWet += weight * (y - v.preWet);
-                    a += dx * dx;
-                    b += dy * dy;
-                }
-                ref += smooth * (a - ref);
-                wet += smooth * (b - wet);
-                if (!(pos & 31) && ref > 1.e-7 && wet > 1.e-10)
-                    goal = std::clamp(float(std::sqrt(ref / wet)), .5f, 6.f);
-                correction += smooth * (goal - correction);
-                float match = 1 + ag * (correction - 1) * std::min(1.f, d * 10);
-                for (int c = 0; c < channels; c++) {
-                    float x = frame.input[c];
-                    // Reference is x through identical gain and linear bypass.
-                    frame.added[c] *= blend * match;
-                    data[c][i] = g * (x * (1 + blend * (match - 1)) + frame.added[c]);
-                    frame.added[c] *= g;
+                const Model model = modelFor(d, m, cal);
+                const float matchDepth = std::min(1.f, d * 10);
+                switch (q) {
+                case 0:
+                    apply<0>(data, i, channels, model, frame, ag, matchDepth, blend, g);
+                    break;
+                case 1:
+                    apply<1>(data, i, channels, model, frame, ag, matchDepth, blend, g);
+                    break;
+                case 2:
+                    apply<2>(data, i, channels, model, frame, ag, matchDepth, blend, g);
+                    break;
+                case 3:
+                    apply<3>(data, i, channels, model, frame, ag, matchDepth, blend, g);
+                    break;
                 }
             } else
                 for (int c = 0; c < channels; c++)

@@ -1,4 +1,5 @@
 #pragma once
+#include "Peaks.h"
 namespace metal {
 const Colour ink(0xff151212), gold(0xffffb442), cream(0xfff2d7b4), bronze(0xffad8969);
 void label(Graphics &g, String s, float x, float y, float w, float size, Colour col = cream) {
@@ -111,6 +112,32 @@ Image reel() {
         screw(g, 100 + 30 * sin(i * 2.094f), 100 + 30 * cos(i * 2.094f));
     return img;
 }
+// All editor instances share the same lazily populated animation frames.
+// The three-spoke reel repeats every third turn. Each tick advances ~3.5 degrees.
+// Only the message thread accesses these images. Releasing the last editor frees them.
+struct Reels {
+    static constexpr int phases = 34;
+    Image original = reel();
+    Image cache[2][phases];
+    const Image &frame(int index, bool retina) {
+        auto &result = cache[int(retina)][index];
+        if (!result.isValid()) {
+            int width = retina ? 400 : 200;
+            result = Image(Image::ARGB, width, width, true);
+            Graphics g(result);
+            const float spin = MathConstants<float>::twoPi * index / (3 * phases);
+            g.drawImageTransformed(original, AffineTransform::rotation(spin, 200, 200).scaled(width / 400.f));
+        }
+        return result;
+    }
+};
+struct SpectrumTip final : Component, TooltipClient {
+    String getTooltip() override {
+        const float f = 20.f * std::pow(10.f, jlimit(0, 447, getMouseXYRelative().x) / 149.f);
+        return String(roundToInt(f)) + " Hz  /  Silver shows input. Amber marks measured nonlinear peaks. "
+                                       "H3 and H5 are the third and fifth harmonics of a clear tone.";
+    }
+};
 } // namespace metal
 struct Panel final : AudioProcessorEditor, Timer {
     Processor &p;
@@ -119,19 +146,45 @@ struct Panel final : AudioProcessorEditor, Timer {
     TextButton track{"TRACK"}, master{"MASTER"}, gain{"AUTO GAIN"}, cal{"RELEARN"};
     ComboBox quality;
     TooltipWindow tips{this, 500};
-    Label legend;
+    TextButton testTone{"1 kHz test"};
+    struct Help final : Component, SettableTooltipClient {};
+    Help legend, inputTip, titleTip;
+    metal::SpectrumTip plotTip;
     std::unique_ptr<State::SliderAttachment> links[3];
     std::unique_ptr<State::ButtonAttachment> automatic;
     std::unique_ptr<State::ComboBoxAttachment> factor;
-    Image spool = metal::reel(), background;
+    SharedResourcePointer<metal::Reels> reels;
+    Image background;
+    ba::Peaks peaks;
+    ba::Probe probe;
+    Path inputEnvelope;
+    float projectedRate = 0;
+    std::array<float, 448> projectedBins{};
+    int spoolIndex = 0;
     static constexpr int N = 4096;
     dsp::FFT fft{12};
     dsp::WindowingFunction<float> win{N, dsp::WindowingFunction<float>::hann};
     float history[4][N]{}, work[2 * N]{}, bins[2][N / 2 + 1]{};
     int cursor = 0;
     float meter = 0, angle = 0;
-    bool show = false, wasReady = false;
+    bool show = false, wasReady = false, visibleTrace = false;
+    int silentSamples = N;
+    bool wasTesting = false;
+    std::array<float, 7> previewKey{};
+    void resetGraph() {
+        for (auto &h : history)
+            std::fill_n(h, N, 0.f);
+        for (auto &s : bins)
+            std::fill_n(s, N / 2 + 1, 0.f);
+        cursor = 0;
+        silentSamples = N;
+        meter = 0;
+        peaks.count = 0;
+        inputEnvelope.clear();
+        visibleTrace = false;
+    }
     Panel(Processor &proc) : AudioProcessorEditor(proc), p(proc) {
+        setOpaque(true);
         setLookAndFeel(&skin);
         int indices[] = {0, 2, 3};
         String help[] = {"Drive - progressively round peaks and add harmonics",
@@ -174,8 +227,22 @@ struct Panel final : AudioProcessorEditor, Timer {
         quality.setTooltip("Eco / Standard / High / Mastering - higher factors reduce aliasing");
         factor = std::make_unique<State::ComboBoxAttachment>(p.state, "quality", quality);
         addAndMakeVisible(legend);
-        legend.setTooltip("ADDED is the nonlinear residual after Mix and gain. It includes changes at "
-                          "existing frequencies and intermodulation.");
+        addAndMakeVisible(inputTip);
+        addAndMakeVisible(titleTip);
+        addAndMakeVisible(plotTip);
+        legend.setTooltip("ADDED shows prominent nonlinear peaks after Mix and gain. On music these can "
+                          "include intermodulation. Only clear tones get harmonic numbers.");
+        inputTip.setTooltip("INPUT shows the original sound in silver. The louder channel wins at each frequency.");
+        titleTip.setTooltip("Use the 1 kHz test to see individual harmonics at your current settings.");
+        addAndMakeVisible(testTone);
+        testTone.setClickingTogglesState(true);
+        testTone.setTooltip("Preview a 1 kHz test burst at -18 dBFS RMS. Display only. Click again for live input.");
+        testTone.onClick = [this] {
+            // Drop old samples without resetting the live producer's FIFO.
+            p.fifo.finishedRead(p.fifo.getNumReady());
+            timerCallback();
+            repaint();
+        };
         setResizable(true, true);
         setResizeLimits(825, 420, 1760, 896);
         getConstrainer()->setFixedAspectRatio(1100. / 560);
@@ -203,59 +270,145 @@ struct Panel final : AudioProcessorEditor, Timer {
         gain.setBounds(638, 439, 120, 42);
         quality.setBounds(946, 435, 112, 36);
         cal.setBounds(986, 497, 87, 30);
+        titleTip.setBounds(575, 68, 155, 35);
+        testTone.setBounds(747, 72, 100, 28);
+        inputTip.setBounds(860, 68, 96, 35);
         legend.setBounds(958, 68, 115, 35);
+        plotTip.setBounds(603, 110, 448, 205);
         for (auto *c : getChildren())
             if (!dynamic_cast<ResizableCornerComponent *>(c))
                 c->setTransform(AffineTransform::scale(getWidth() / 1100.f));
     }
+    // Map FFT bins once per sample-rate change. Use a single filled silhouette to
+    // avoid stroking separate paths for every bin, especially on Retina displays.
+    void projectInput(float rate) {
+        if (projectedRate != rate) {
+            projectedRate = rate;
+            for (int i = 0; i < int(projectedBins.size()); ++i)
+                projectedBins[i] = (N * 20.f / rate) * std::pow(10.f, i / 149.f);
+        }
+        inputEnvelope.clear();
+        inputEnvelope.preallocateSpace(3 * 452);
+        inputEnvelope.startNewSubPath(603, 315);
+        int first = int(projectedBins[0]) + 1, end = 603;
+        for (float bin : projectedBins) {
+            if (!(bin < N * .5f))
+                break;
+            int k = int(bin);
+            float v = bins[0][k] + (bin - k) * (bins[0][k + 1] - bins[0][k]);
+            for (int j = first; j <= k; j++)
+                v = jmax(v, bins[0][j]);
+            first = k + 1;
+            inputEnvelope.lineTo(float(end++), yForDb(Decibels::gainToDecibels(v)));
+        }
+        inputEnvelope.lineTo(float(end - 1), 315);
+        inputEnvelope.closeSubPath();
+    }
+    static int segments(float value) {
+        return jlimit(0, 7, int(std::ceil(value * 7.f - .2f)));
+    }
     void timerCallback() override {
         sync();
+        const float rate = p.rate.load();
+        const int oldMeter = segments(meter);
+        const bool wasVisible = visibleTrace, previouslyOn = show;
+        const bool test = testTone.getToggleState();
+        const bool transition = test != wasTesting;
+        if (transition) {
+            resetGraph();
+            wasTesting = test;
+        }
+        bool repaintTrace = transition;
+        show = p.values[0]->load() > 0 && p.values[2]->load() > 0;
         int a, n, b, k;
         p.fifo.prepareToRead(p.fifo.getNumReady(), a, n, b, k);
+        const int frames = n + k;
         float x = 0, y = 0;
-        for (int j = 0; j < n + k; j++) {
-            auto f = p.scope[j < n ? a + j : b + j - n];
-            for (int c = 0; c < 2; c++) {
-                history[c][cursor] = f.input[c];
-                history[c + 2][cursor] = f.added[c];
-                x += f.input[c] * f.input[c];
-                y += f.added[c] * f.added[c];
-            }
-            cursor = (cursor + 1) % N;
-        }
-        p.fifo.finishedRead(n + k);
-        show = p.values[0]->load() > 0 && p.values[2]->load() > 0;
-        float target = x > 1.e-9f ? jlimit(0.f, 1.f, 1 + std::log10(y / x + 1.e-10f) / 6) : 0;
-        meter = show ? meter + (target - meter) * (target > meter ? .78f : .2f) : 0;
-        if (!show)
-            for (int i = 2; i < 4; i++)
-                std::fill_n(history[i], N, 0.f);
-        for (int s = 0; s < 2; s++) {
-            for (auto &v : bins[s])
-                v *= s && !show ? 0 : .68f;
-            if ((s && !show) || !(n + k))
-                continue;
-            for (int c = 0; c < p.getTotalNumInputChannels(); c++) {
-                auto *h = history[s * 2 + c];
-                std::copy(h + cursor, h + N, work);
-                std::copy(h, h + cursor, work + N - cursor);
-                win.multiplyWithWindowingTable(work, N);
-                fft.performFrequencyOnlyForwardTransform(work, true);
-                for (int j = 0; j <= N / 2; j++)
-                    bins[s][j] = jmax(bins[s][j], work[j] * (2.f / N));
+        if (!test) {
+            for (int j = 0; j < frames; j++) {
+                const auto &f = p.scope[j < n ? a + j : b + j - n];
+                for (int c = 0; c < 2; c++) {
+                    history[c][cursor] = f.input[c];
+                    history[c + 2][cursor] = show ? f.added[c] : 0.f;
+                    x += f.input[c] * f.input[c];
+                    y += f.added[c] * f.added[c];
+                }
+                cursor = (cursor + 1) % N;
             }
         }
-        if (p.playing && n + k)
-            angle = std::fmod(angle + .061f, MathConstants<float>::twoPi);
+        p.fifo.finishedRead(frames);
+        if (test) {
+            std::array<float, 7> key{};
+            for (int i = 0; i < 6; ++i)
+                key[i] = p.values[i]->load();
+            key[6] = rate;
+            if (transition || previewKey != key) {
+                probe.update(p, bins, meter);
+                previewKey = key;
+                repaintTrace = visibleTrace = true;
+            }
+        } else {
+            float target = x > 1.e-9f ? jlimit(0.f, 1.f, 1 + std::log10(y / x + 1.e-10f) / 6) : 0;
+            meter = show ? meter + (target - meter) * (target > meter ? .78f : .2f) : 0;
+            if (previouslyOn && !show)
+                for (int i = 2; i < 4; i++)
+                    std::fill_n(history[i], N, 0.f);
+            silentSamples = x + y > 0.f ? 0 : jmin(N, silentSamples + frames);
+            // Drain history through the last sample, then decay and stop analysis.
+            const bool active = frames && silentSamples < N;
+            visibleTrace = false;
+            if (active || wasVisible) {
+                for (int s = 0; s < (show ? 2 : 1); s++) {
+                    for (auto &v : bins[s])
+                        v *= .68f;
+                    if (active) {
+                        for (int c = 0; c < p.getTotalNumInputChannels(); c++) {
+                            auto *h = history[s * 2 + c];
+                            std::copy(h + cursor, h + N, work);
+                            std::copy(h, h + cursor, work + N - cursor);
+                            win.multiplyWithWindowingTable(work, N);
+                            fft.performFrequencyOnlyForwardTransform(work, true);
+                            for (int j = 0; j <= N / 2; j++)
+                                bins[s][j] = jmax(bins[s][j], work[j] * (2.f / N));
+                        }
+                    }
+                    visibleTrace |= *std::max_element(std::begin(bins[s]), std::end(bins[s])) > 1.e-5f;
+                }
+            }
+        }
+        if (!show) {
+            meter = 0;
+            if (previouslyOn || (test && repaintTrace))
+                std::fill_n(bins[1], N / 2 + 1, 0.f);
+        }
+        repaintTrace |= !test && (visibleTrace || wasVisible);
+        if (repaintTrace && visibleTrace && rate > 0) {
+            projectInput(rate);
+            if (show)
+                peaks.update(bins[0], bins[1], rate);
+        } else if (!visibleTrace && wasVisible) {
+            inputEnvelope.clear();
+        }
+        if (!show || !visibleTrace) {
+            peaks.count = 0;
+            peaks.fundamental = 0;
+        }
+        const bool spin = p.playing && frames;
+        if (spin) {
+            spoolIndex = (spoolIndex + 1) % metal::Reels::phases;
+            angle = spoolIndex * MathConstants<float>::twoPi / (3 * metal::Reels::phases);
+        }
         float scale = getWidth() / 1100.f;
         auto dirty = [&](int x, int y, int w, int h) {
             repaint(Rectangle<float>(float(x), float(y), float(w), float(h))
                         .transformedBy(AffineTransform::scale(scale))
                         .getSmallestIntegerContainer());
         };
-        dirty(600, 107, 454, 211);
-        dirty(240, 153, 85, 26);
-        if (p.playing && n + k) {
+        if (repaintTrace)
+            dirty(600, 107, 454, 211);
+        if (oldMeter != segments(meter))
+            dirty(240, 153, 85, 26);
+        if (spin) {
             dirty(38, 63, 198, 198);
             dirty(328, 63, 198, 198);
         }
@@ -292,36 +445,34 @@ struct Panel final : AudioProcessorEditor, Timer {
                 label(g, f >= 1000 ? String(f / 1000) + "k" : String(f), xx(f) - 20, 328, 40, 13);
         }
     }
+    static float yForDb(float dB) {
+        return 110.f - 2.05f * jlimit(-100.f, 0.f, dB);
+    }
     void traces(Graphics &g) {
         using namespace metal;
-        float scale = N / p.rate.load();
-        for (int s = 0; s <= (show ? 1 : 0); s++) {
-            Path trace;
-            float prev = 20 * scale;
-            for (int i = 0; i <= 447; i++) {
-                float bin = 20 * scale * std::pow(10.f, i / 149.f);
-                if (!(bin < N * .5f)) // interpolation reads the next FFT bin
-                    break;
-                int k = int(bin);
-                float v = bins[s][k] + (bin - k) * (bins[s][k + 1] - bins[s][k]);
-                for (int j = int(prev) + 1; j <= k; j++)
-                    v = jmax(v, bins[s][j]);
-                prev = bin;
-                float h = 110 - 2.05f * jlimit(-100.f, 0.f, Decibels::gainToDecibels(v));
-                if (i == 0)
-                    trace.startNewSubPath(603, h);
-                else
-                    trace.lineTo(603 + i, h);
-            }
-            Colour col = s ? gold : Colours::silver;
-            g.setColour(col);
-            g.strokePath(trace, PathStrokeType(1.3f));
-            trace.lineTo(1050, 315);
-            trace.lineTo(603, 315);
-            trace.closeSubPath();
-            g.setGradientFill(
-                ColourGradient(col.withAlpha(.52f), 600, 110, col.withAlpha(.04f), 600, 315, false));
-            g.fillPath(trace);
+        if (!visibleTrace)
+            return;
+        Graphics::ScopedSaveState clip(g);
+        g.reduceClipRegion(601, 108, 452, 208);
+        g.setColour(Colour(0x729fa5ae));
+        g.fillPath(inputEnvelope);
+        // Never draw a connected residual spectrum. Each needle terminates at
+        // the measured peak level, with a small cap to locate it against the grid.
+        for (int i = 0; i < peaks.count; ++i) {
+            const auto &peak = peaks.items[i];
+            if (peak.hz < 20.f || peak.hz > 20000.f || peak.db <= -100.f)
+                continue;
+            float x = 603.f + 149.f * std::log10(peak.hz / 20.f);
+            float y = yForDb(peak.db);
+            g.setColour(Colour(0x31ff9900));
+            g.fillRect(x - 2.35f, y, 4.7f, 315.f - y);
+            g.setColour(gold);
+            g.fillRect(x - .75f, y, 1.5f, 315.f - y);
+            g.setColour(Colour(0xffffdb8c));
+            g.fillRect(x - 1.65f, y - .7f, 3.3f, 1.5f);
+            if (peak.harmonic > 1 && peak.harmonic <= 9)
+                label(g, "H" + String(peak.harmonic), jlimit(603.f, 1026.f, x - 12.f),
+                      jmax(116.f, y - 9.f), 24.f, 11.f, gold);
         }
     }
     void backdrop(Graphics &g) {
@@ -392,14 +543,17 @@ struct Panel final : AudioProcessorEditor, Timer {
         if (g.clipRegionIntersects({600, 107, 454, 211}))
             traces(g);
         for (int x : {137, 427})
-            if (g.clipRegionIntersects({x - 98, 63, 196, 198})) {
-                g.drawImageTransformed(
-                    spool, AffineTransform::scale(.5f).rotated(angle, 100, 100).translated(x - 100.f, 62));
+            if (g.clipRegionIntersects({x - 98, 63, 196, 198}))
+                g.drawImage(reels->frame(spoolIndex, scale * dpi > 1.05f),
+                            Rectangle<float>(x - 100.f, 62, 200, 200));
+        if (g.clipRegionIntersects({240, 153, 85, 26})) {
+            for (int i = 0; i < 7; i++) {
+                g.setColour(meter * 7 > i + .2f ? gold : Colour(0xff4a2f19));
+                g.fillRoundedRectangle(248.f + i * 10, 160, 8, 11, 2);
             }
-        for (int i = 0; i < 7; i++) {
-            g.setColour(meter * 7 > i + .2f ? gold : Colour(0xff4a2f19));
-            g.fillRoundedRectangle(248.f + i * 10, 160, 8, 11, 2);
         }
+        if (!g.clipRegionIntersects({924, 497, 64, 30}))
+            return;
         bool ready = p.tape.learned.load() > 0;
         g.setColour(ready ? gold : bronze);
         g.fillEllipse(928, 507, 8, 8);

@@ -27,6 +27,10 @@ int main() {
         block();
     MemoryBlock state;
     a->getStateInformation(state);
+    // Optional release comparison. The same harness also runs on the 0.1.0 sources.
+    if (!File::getCurrentWorkingDirectory().getChildFile("VocalDensity.state")
+             .replaceWithData(state.getData(), state.getSize()))
+        return 7;
     float g = a->tape.learned.load();
     a = std::make_unique<Processor>();
     a->prepareToPlay(48000, 128);
@@ -92,6 +96,8 @@ int main() {
                     proc->prepareToPlay(48000, 128);
                     proc->setCurrentProgram(3);
                     proc->state.getParameter("quality")->setValueNotifyingHost(q / 3.f);
+                    // Start with fixed unity calibration, as in an already learned session.
+                    proc->tape.request.store(1.f);
                     if (open)
                         editors.emplace_back(static_cast<Panel *>(proc->createEditor()));
                 }

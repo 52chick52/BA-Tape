@@ -19,7 +19,7 @@ from pathlib import Path
 stage, path = Path(sys.argv[1]), Path(sys.argv[2])
 meta = plistlib.loads((stage/'root'/path/'Contents/Info.plist').read_bytes())
 assert meta['CFBundleIdentifier'] == 'audio.ba.tape'
-assert meta['CFBundleShortVersionString'] == '0.1.0'
+assert meta['CFBundleShortVersionString'] == '0.1.1'
 component, = meta['AudioComponents']
 assert (component['type'], component['subtype'], component['manufacturer']) == ('aufx','BaTp','BaAu')
 manifest = stage/'components.plist'
@@ -29,7 +29,7 @@ for b in bundles:
     b['BundleIsRelocatable'] = False
 manifest.write_bytes(plistlib.dumps(bundles))
 PY
-pkgbuild --root "$stage/root" --identifier audio.ba.tape.pkg --version 0.1.0 \
+pkgbuild --root "$stage/root" --identifier audio.ba.tape.pkg --version 0.1.1 \
   --install-location / --component-plist "$stage/components.plist" "$pkg"
 pkgutil --payload-files "$pkg" > "$stage/files"
 python3 - "$stage/files" "$destination" <<'PY'

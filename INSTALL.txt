@@ -1,4 +1,4 @@
-BA Tape 0.1.0 preview for Logic Pro
+BA Tape 0.1.1 preview for Logic Pro
 
 Intel installer
 

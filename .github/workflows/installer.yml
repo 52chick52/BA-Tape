@@ -5,7 +5,7 @@ on:
       runner:
         type: choice
         options: [macos-15-intel, macos-26-intel, macos-15, macos-26]
-        default: macos-15-intel
+        default: macos-26-intel
   push:
     branches: [main]
     paths: ['.github/workflows/installer.yml', 'Package.sh', 'CMakeLists.txt', 'Source/**', 'Tests/**']
@@ -28,6 +28,7 @@ jobs:
       - uses: actions/checkout@v5
         with:
           persist-credentials: false
+          fetch-depth: 0
       - name: Check x86_64 execution and record the build machine
         run: |
           {
@@ -46,18 +47,31 @@ jobs:
           cmake -S . -B dsp -DPLUGIN=OFF -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES=x86_64 -DCMAKE_OSX_DEPLOYMENT_TARGET=12.0
           cmake --build dsp --target measure --parallel 3
           ctest --test-dir dsp -C Release --output-on-failure -V | tee core.log
+      - name: Compare DSP and audio CPU with the released 0.1.0 source
+        run: |
+          mkdir -p "$RUNNER_TEMP/baseline/Tests"
+          git archive b1acaa31835616b27bade1bf5d45fbb21a322f58 Source | tar -x -C "$RUNNER_TEMP/baseline"
+          cp Tests/smoke.cpp "$RUNNER_TEMP/baseline/Tests/"
+          sed 's/namespace ba {/namespace previous {/' "$RUNNER_TEMP/baseline/Source/Tape.h" > "$RUNNER_TEMP/Legacy.h"
+          clang++ -std=c++17 -arch x86_64 -O3 -DNDEBUG -iquote "$RUNNER_TEMP" Tests/Compare.cpp -o tape-compare
+          ./tape-compare | tee compare.csv
+          test "$(wc -l < compare.csv)" -eq 49
       - name: Configure JUCE 8.0.6 and build the x86_64 AU
         run: |
-          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES=x86_64 -DCMAKE_OSX_DEPLOYMENT_TARGET=12.0
+          cmake -S . -B build -DBA_BASELINE_DIR="$RUNNER_TEMP/baseline" -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES=x86_64 -DCMAKE_OSX_DEPLOYMENT_TARGET=12.0
           cmake --build build --config Release --target BATape_AU --parallel 3
       - name: Check recall, bypass, bounce, FFT and editor CPU
         run: |
-          cmake --build build --config Release --target smoke recall verifyfft --parallel 3
+          cmake --build build --config Release --target smoke recall verifyfft display before --parallel 3
           cd build
           ./recall | tee ../recall.txt
           ./verifyfft > ../fft.csv
           test "$(wc -l < ../fft.csv)" -eq 193
+          mkdir -p old
+          (cd old && ../before) | tee ../editor-before.csv
+          ./display old/VocalDensity.state | tee ../display.txt
           ./smoke | tee ../editor.csv
+          cp Tone.png ../Tone.png
       - name: Sign locally, build and inspect the installer
         run: |
           au="build/BATape_artefacts/Release/AU/BA Tape.component"
@@ -95,6 +109,10 @@ jobs:
             environment.txt
             recall.txt
             fft.csv
+            compare.csv
+            editor-before.csv
+            display.txt
+            Tone.png
           if-no-files-found: error
   publish:
     needs: package
@@ -113,6 +131,6 @@ jobs:
           GH_REPO: ${{ github.repository }}
         run: |
           sha256sum -c SHA256SUMS.txt
-          gh release create v0.1.0-pkg BA-Tape-macOS.pkg SHA256SUMS.txt auval.txt render.txt editor.csv core.log environment.txt recall.txt fft.csv \
-            --target "$GITHUB_SHA" --prerelease --title "BA Tape 0.1.0 · Intel Audio Unit" \
-            --notes "Quit Logic, open BA-Tape-macOS.pkg, then reopen Logic. Select Audio FX → Audio Units → BA → BA Tape. This Intel build targets macOS 12 or later. See environment.txt for the test hardware. The installed AU passed Apple auval and mono/stereo render checks on the build Mac. The installer is unsigned and the component is ad hoc signed. No Apple notarization. Keep macOS protections enabled. Logic Pro testing and listening evaluation are still pending."
+          gh release create v0.1.1-pkg BA-Tape-macOS.pkg SHA256SUMS.txt auval.txt render.txt editor.csv core.log environment.txt recall.txt fft.csv compare.csv editor-before.csv display.txt Tone.png \
+            --target "$GITHUB_SHA" --prerelease --title "BA Tape 0.1.1 · Intel Audio Unit" \
+            --notes "Quit Logic, open BA-Tape-macOS.pkg, then reopen Logic. Select Audio FX → Audio Units → BA → BA Tape. This Intel build targets macOS 12 or later. Adds measured harmonic peaks and a silent 1 kHz test. CPU and audio comparisons against 0.1.0 are included. The installed AU passed Apple auval and mono/stereo render checks on the build Mac. The installer is unsigned and the component is ad hoc signed. No Apple notarization. Keep macOS protections enabled. Logic Pro testing and listening evaluation are still pending."
