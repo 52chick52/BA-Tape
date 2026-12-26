@@ -3,7 +3,8 @@
 #include <iostream>
 #include <chrono>
 #include <random>
-#include <cassert>
+#include <cstdio>
+#include <cstdlib>
 using namespace ba;
 using V = std::vector<float>;
 constexpr double tau = 6.283185307179586;
@@ -16,6 +17,8 @@ void check(bool b) {
 auto discard = [](Frame) {};
 int main(int argc, char **argv) {
     if (argc > 1) {
+        if (argc != 7 || std::atoi(argv[1]) < 0 || std::atoi(argv[1]) > 3)
+            return 2;
         int q = atoi(argv[1]), m = atoi(argv[2]), rate = atoi(argv[3]);
         float d = atof(argv[4]), mix = atof(argv[5]), ag = atof(argv[6]);
         V v(127);

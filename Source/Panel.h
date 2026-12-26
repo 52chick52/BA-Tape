@@ -300,6 +300,8 @@ struct Panel final : AudioProcessorEditor, Timer {
             float prev = 20 * scale;
             for (int i = 0; i <= 447; i++) {
                 float bin = 20 * scale * std::pow(10.f, i / 149.f);
+                if (!(bin < N * .5f)) // interpolation reads the next FFT bin
+                    break;
                 int k = int(bin);
                 float v = bins[s][k] + (bin - k) * (bins[s][k + 1] - bins[s][k]);
                 for (int j = int(prev) + 1; j <= k; j++)

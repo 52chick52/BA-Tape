@@ -1,25 +1,85 @@
 name: BA Tape PKG
 on:
   workflow_dispatch:
+    inputs:
+      runner:
+        type: choice
+        options: [macos-15-intel, macos-26-intel]
+        default: macos-15-intel
   push:
     branches: [main]
-    paths: ['.github/workflows/installer.yml', 'Package.sh']
+    paths: ['.github/workflows/installer.yml', 'Package.sh', 'CMakeLists.txt', 'Source/**', 'Tests/**']
 permissions:
   contents: read
+concurrency:
+  group: ba-tape-pkg-${{ github.ref }}
+  cancel-in-progress: false
 jobs:
   package:
-    runs-on: macos-latest
+    runs-on: ${{ inputs.runner || 'macos-15-intel' }}
     timeout-minutes: 40
+    defaults:
+      run:
+        shell: bash
+    env:
+      CMAKE_BUILD_PARALLEL_LEVEL: '3'
+      MACOSX_DEPLOYMENT_TARGET: '12.0'
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
         with:
           persist-credentials: false
-      - run: bash Build.command
-      - run: bash Package.sh
-      - uses: actions/upload-artifact@v4
+      - name: Check native Intel environment
+        run: |
+          sw_vers
+          test "$(uname -m)" = x86_64
+          xcodebuild -version
+          cmake --version
+      - name: Test the DSP on Intel before building JUCE
+        run: |
+          cmake -S . -B dsp -DPLUGIN=OFF -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES=x86_64 -DCMAKE_OSX_DEPLOYMENT_TARGET=12.0
+          cmake --build dsp --target measure --parallel 3
+          ctest --test-dir dsp -C Release --output-on-failure -V | tee core.log
+      - name: Configure JUCE 8.0.6 and build the x86_64 AU
+        run: |
+          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES=x86_64 -DCMAKE_OSX_DEPLOYMENT_TARGET=12.0
+          cmake --build build --config Release --target BATape_AU --parallel 3
+      - name: Check recall, bypass, bounce, FFT and editor CPU
+        run: |
+          cmake --build build --config Release --target smoke --parallel 3
+          cd build
+          ./smoke | tee ../editor.csv
+      - name: Sign locally, build and inspect the installer
+        run: |
+          au="build/BATape_artefacts/Release/AU/BA Tape.component"
+          codesign --force --deep --sign - "$au"
+          lipo "$au/Contents/MacOS/BA Tape" -archs
+          bash Package.sh "$au"
+      - name: Install the actual package and run Apple's Audio Unit validation
+        run: |
+          test ! -d "$HOME/Library/Audio/Plug-Ins/Components/BA Tape.component"
+          sudo installer -pkg BA-Tape-macOS.pkg -target /
+          pkgutil --pkg-info audio.ba.tape.pkg
+          au="/Library/Audio/Plug-Ins/Components/BA Tape.component"
+          codesign --verify --strict "$au"
+          cmp "$au/Contents/MacOS/BA Tape" "build/BATape_artefacts/Release/AU/BA Tape.component/Contents/MacOS/BA Tape"
+          killall -9 AudioComponentRegistrar || true
+          sleep 3
+          arch -x86_64 /usr/bin/auval -v aufx BaTp BaAu | tee auval.txt
+          grep -q 'AU VALIDATION SUCCEEDED' auval.txt
+      - name: Render the installed AU in mono and stereo
+        run: |
+          clang++ -arch x86_64 -std=c++17 -O2 Tests/InstalledAU.cpp -framework AudioToolbox -framework CoreFoundation -o installed-test
+          ./installed-test | tee render.txt
+      - uses: actions/upload-artifact@v6
         with:
           name: BA-Tape-Installer
-          path: BA-Tape-macOS.pkg
+          path: |
+            BA-Tape-macOS.pkg
+            SHA256SUMS.txt
+            auval.txt
+            core.log
+            editor.csv
+            render.txt
           if-no-files-found: error
   publish:
     needs: package
@@ -29,14 +89,15 @@ jobs:
       contents: write
       actions: read
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v6
         with:
           name: BA-Tape-Installer
-      - env:
+      - name: Publish the verified Intel installer
+        env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: |
-          sha256sum BA-Tape-macOS.pkg > SHA256SUMS.txt
-          gh release create v0.1.0-pkg BA-Tape-macOS.pkg SHA256SUMS.txt \
-            --target "$GITHUB_SHA" --prerelease --title "BA Tape universal AU installer preview" \
-            --notes "Installs BA Tape.component in /Library/Audio/Plug-Ins/Components for all users. Unsigned installer with ad hoc signed AU. Not Apple notarized. macOS may block installation. Keep security protections enabled."
+          sha256sum -c SHA256SUMS.txt
+          gh release create v0.1.0-pkg BA-Tape-macOS.pkg SHA256SUMS.txt auval.txt render.txt editor.csv core.log \
+            --target "$GITHUB_SHA" --prerelease --title "BA Tape 0.1.0 · Intel Audio Unit" \
+            --notes "Quit Logic, open BA-Tape-macOS.pkg, then reopen Logic. Select Audio FX → Audio Units → BA → BA Tape. This Intel build targets macOS 12 or later. The installed AU passed Apple auval and mono/stereo render checks on the build Mac. The installer is unsigned and the component is ad hoc signed. No Apple notarization. Keep macOS protections enabled. Logic Pro testing and listening evaluation are still pending."

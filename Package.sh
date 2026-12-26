@@ -1,17 +1,47 @@
 #!/bin/bash
 set -euo pipefail
 cd "$(dirname "$0")"
-component="build/BATape_artefacts/Release/AU/BA Tape.component"
-stage=$(mktemp -d)
-mkdir "$stage/root"
-ditto "$component" "$stage/root/BA Tape.component"
+component="${1:-build/BATape_artefacts/Release/AU/BA Tape.component}"
+binary="Contents/MacOS/BA Tape"
+destination="Library/Audio/Plug-Ins/Components/BA Tape.component"
+pkg=BA-Tape-macOS.pkg
+test -f "$component/$binary"
+codesign --verify --strict "$component"
+lipo "$component/$binary" -verify_arch x86_64
+stage="$(mktemp -d)"
+trap 'rm -rf "$stage"' EXIT
+mkdir -p "$stage/root/$(dirname "$destination")"
+ditto "$component" "$stage/root/$destination"
 pkgbuild --analyze --root "$stage/root" "$stage/components.plist"
-/usr/libexec/PlistBuddy -c 'Set :0:BundleIsRelocatable false' "$stage/components.plist"
+python3 - "$stage" "$destination" <<'PY'
+import sys, plistlib
+from pathlib import Path
+stage, path = Path(sys.argv[1]), Path(sys.argv[2])
+meta = plistlib.loads((stage/'root'/path/'Contents/Info.plist').read_bytes())
+assert meta['CFBundleIdentifier'] == 'audio.ba.tape'
+assert meta['CFBundleShortVersionString'] == '0.1.0'
+component, = meta['AudioComponents']
+assert (component['type'], component['subtype'], component['manufacturer']) == ('aufx','BaTp','BaAu')
+manifest = stage/'components.plist'
+bundles = plistlib.loads(manifest.read_bytes())
+assert any(Path(b['RootRelativeBundlePath']) == path for b in bundles)
+for b in bundles:
+    b['BundleIsRelocatable'] = False
+manifest.write_bytes(plistlib.dumps(bundles))
+PY
 pkgbuild --root "$stage/root" --identifier audio.ba.tape.pkg --version 0.1.0 \
-  --install-location /Library/Audio/Plug-Ins/Components \
-  --component-plist "$stage/components.plist" BA-Tape-macOS.pkg
-pkgutil --expand-full BA-Tape-macOS.pkg "$stage/check"
-au="$stage/check/Payload/BA Tape.component"
+  --install-location / --component-plist "$stage/components.plist" "$pkg"
+pkgutil --payload-files "$pkg" > "$stage/files"
+python3 - "$stage/files" "$destination" <<'PY'
+from pathlib import Path
+import sys
+au = Path(sys.argv[2])
+files = {Path(x) for x in Path(sys.argv[1]).read_text().splitlines()}
+assert au/'Contents/MacOS/BA Tape' in files
+assert all(p == au or p in au.parents or au in p.parents for p in files)
+PY
+pkgutil --expand-full "$pkg" "$stage/check"
+au="$stage/check/Payload/$destination"
 codesign --verify --strict "$au"
-lipo "$au/Contents/MacOS/BA Tape" -verify_arch x86_64 arm64
-cmp "$component/Contents/MacOS/BA Tape" "$au/Contents/MacOS/BA Tape"
+cmp "$component/$binary" "$au/$binary"
+shasum -a 256 "$pkg" > SHA256SUMS.txt
