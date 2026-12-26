@@ -1,6 +1,18 @@
 # BA Tape engineering report
 
-## What was measured
+## 0.1.1 update
+
+[Build 51984440439](https://github.com/52chick52/BA-Tape/actions/runs/51984440439) ran on Intel macOS 26.7.3. The downloaded package SHA-256 was `1d2952ad08b26e76b0bc3ad87efbeb0ba926af6b2ee91828651b96346888ca13`. The package installed, Apple auval passed, and the installed AU rendered mono and stereo at 48 kHz. Each layout passed 500 bit-exact zero-Drive blocks and generated the expected third harmonic under Drive. The new JUCE processor restored a Vocal Density state and its calibration saved by the previous processor. Logic Pro 11.2 on a 2018 Intel MacBook Pro and hardware or commercial tape listening comparisons are still untested.
+
+**Audio and speed.** The tape curves and 40-sample delay are unchanged. This version moves stable settings out of the sample loop, uses four-lane Intel SSE2 filter arithmetic and accelerates dry processing. A matched test against release commit `b1acaa3` found zero bit differences in 47,274,300 output and 5,802,300 analyser residual samples. At 48 kHz, 128 frames and 2×, stereo Track took 1.824% of one core before and 1.141% after. Master took 1.839% before and 1.111% after. Each number is the median audio CPU time across eight alternating three-second trials at 65% Drive after learning. [Full comparison](https://github.com/52chick52/BA-Tape/releases/download/v0.1.1-pkg/compare.csv)
+
+**Editor.** The reels share cached frames, the display skips idle FFTs and the renderer draws one input silhouette plus measured amber peaks. The [old](https://github.com/52chick52/BA-Tape/releases/download/v0.1.1-pkg/editor-before.csv) and [new](https://github.com/52chick52/BA-Tape/releases/download/v0.1.1-pkg/editor.csv) matched JUCE tests start at unity calibration. At 2× a stereo instance with the editor open went from 9.36% to 3.75% of one core. This short test includes offscreen graphics and audio in sequence. A few 1× cases ran slower, including the single open editor. Avoid extrapolating these wall-clock results to a particular Logic project. The test button creates a separate 5,120-sample simulation, analyses the last 4,096 samples and reuses the result until a setting changes. Its brief burst may differ from long-running Auto Gain. The test does not alter live audio or calibration. Harmonic numbering requires a dominant narrow tone. On music the peaks represent a selection of strong nonlinear changes and cannot identify every newly generated frequency.
+
+**Response.** At 50% Drive after fixed calibration, a 1 kHz tone at −30, −18 and −6 dBFS RMS produced 0.48%, 4.62% and 9.17% THD in Track. Master measured 0.013%, 0.196% and 1.816%. These Linux tests use 48 kHz, 2×, fully wet, Auto Gain off. Run `python3 Measurements/levels.py ./check/measure` for the [full sweep](Results/levels-0.1.1.csv). This demonstrates level-dependent saturation. Authenticity against a real tape deck requires measured reference audio.
+
+## Previous baseline and design notes
+
+### What was measured
 
 These are synthetic signal tests on Linux x86-64. The JUCE smoke test exercised the C++ processor and offscreen editor directly. No recording of a particular machine was used. The tables cover the portable processor. For Apple builds and AU validation, check the corresponding release logs. Testing in Logic Pro 11.2 on a physical 2018 MacBook Pro, musical listening tests and notarization remain outstanding.
 

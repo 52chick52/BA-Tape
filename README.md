@@ -1,12 +1,12 @@
-# BA Tape · 0.1 development preview
+# BA Tape · 0.1.1 development preview
 
-![The JUCE editor processing a stereo sine through Vocal Density](BA-Tape.png)
+![Silent harmonic test on the Intel Mac](https://github.com/52chick52/BA-Tape/releases/download/v0.1.1-pkg/Tone.png)
 
 ## Intel Mac installation
 
-**[Download BA Tape 0.1.0 for Intel Mac (.pkg)](https://github.com/52chick52/BA-Tape/releases/download/v0.1.0-pkg/BA-Tape-macOS.pkg)** · [Checksum and validation logs](https://github.com/52chick52/BA-Tape/releases/tag/v0.1.0-pkg)
+**[Download BA Tape 0.1.1 for Intel Mac (.pkg)](https://github.com/52chick52/BA-Tape/releases/download/v0.1.1-pkg/BA-Tape-macOS.pkg)** · [Checksum and validation logs](https://github.com/52chick52/BA-Tape/releases/tag/v0.1.1-pkg)
 
-[Build 51935351879](https://github.com/52chick52/BA-Tape/actions/runs/51935351879) installed this package on Intel macOS 26.7.3 and passed Apple AU validation plus mono and stereo render tests. This is an Intel-only preview. The minimum macOS deployment target is 12.0.
+[Build 51984440439](https://github.com/52chick52/BA-Tape/actions/runs/51984440439) installed this package on Intel macOS 26.7.3 and passed Apple AU validation plus mono and stereo render tests. This is an Intel-only preview. The minimum macOS deployment target is 12.0.
 
 1. Quit Logic Pro. Open **BA-Tape-macOS.pkg** and follow Installer. This preview targets Intel macOS 12 or later, including Sequoia.
 2. Open Logic and select **Audio FX → Audio Units → BA → BA Tape**. For a missing entry, use **Logic Pro → Settings → Plug-in Manager**, select BA Tape, then **Reset & Rescan Selection**.
@@ -39,7 +39,8 @@ Play a representative loud section. **LEARN** switches to **SET** after 750 ms o
 - **Mix** blends linearly from dry to processed. **Output** trims the result by up to 18 dB either way. For a null test leave Output at 0 dB and allow 20 ms after automation settles.
 - **Auto Gain** estimates a slow, linked loudness match. It can take a few seconds to settle after big changes. It allows peaks above full scale. Check downstream headroom and use Output for final matching.
 - **Quality** selects Eco 1×, Standard 2×, High 4× or Mastering 8×. Start at 2×. For heavy Drive or bright sources try 4× or 8×. Changes briefly fade through dry while the filters refill. Select quality before bouncing.
-- **INPUT** shows the louder channel at each frequency. **ADDED** shows the nonlinear difference after Mix, Auto Gain and Output. It includes changes at the original frequencies, harmonics and intermodulation. The amber meter compares that difference to the original. Closing the editor stops FFT work and animation.
+- **1 kHz test** runs a silent −18 dBFS RMS sine burst through a separate copy of the tape model. Turn up Drive and watch H3 at 3 kHz and H5 at 5 kHz. The test has its own calibration. It works with Logic stopped and never enters the playing track. Changes you make to the actual controls still affect playback. Click the button again to return to live analysis.
+- **INPUT** shows the louder channel at each frequency. **ADDED** highlights strong peaks in the nonlinear difference after Mix and gain. It suppresses peaks that simply follow the input and labels harmonics only for a clear single tone. On music the peaks can include intermodulation and changes to existing frequencies. The small meter compares the overall nonlinear difference with the input. Closing the editor stops FFT work and animation.
 - Double-click a dial to reset. Edit the number below it to type a value. Drag the lower-right corner to resize. The six sound controls support host automation. Factory programs are exposed through the host program API. There are 15 starting points plus Default. They keep Output at unity and Auto Gain enabled. They await listening refinement.
 
 ## Developer checks
@@ -58,9 +59,10 @@ Python requires NumPy for the offline analysis only. For JUCE checks configure w
 
 ```sh
 cmake -S .. -B . -DCMAKE_BUILD_TYPE=Release
-cmake --build . --target smoke recall verifyfft --parallel 3
+cmake --build . --target smoke recall verifyfft display --parallel 3
 ./recall
 ./verifyfft > fft.csv
+./display
 ./smoke > editor.csv
 ```
 
