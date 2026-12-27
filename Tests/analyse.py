@@ -26,16 +26,23 @@ for f in (100,1000,5000):
     th.append(np.linalg.norm(h[1:])*100)
     w.writerow([m,f,level,d,db(h[1]),db(h[2]),db(h[4]) if len(h)>4 else '',th[-1],db(s[f]/a)])
    if d==1:assert th[0]>th[1]*2
-w=table('alias','factor folded_H3_dBc all_nonfundamental_dBc')
+w=table('alias','factor folded_H3_dBc aliased_and_noise_dBc in_band_H2_dBc all_nonfundamental_dBc')
 last=0
 for q in range(4):
  f=10007
  s=spec(run(.2*tone(f),.85,q=q))
  a=s[f];s[f]=0
+ # H2 at 20,014 Hz is a real, in-band harmonic of the asymmetric model.
+ # Retain total nonfundamental energy separately. All orders >=3 fold.
+ all_other=db(np.linalg.norm(s)/a)
+ second=db(s[2*f]/a)
+ s[2*f]=0
  total=db(np.linalg.norm(s)/a)
  assert total<last-5
+ if q==1:
+  assert -55 < second < -38 and total < -68
  last=total
- w.writerow([2**q,db(s[rate-3*f]/a),db(np.linalg.norm(s)/a)])
+ w.writerow([2**q,db(s[rate-3*f]/a),total,second,all_other])
 w=table('response','Hz drive mode gain_dB')
 for f in (20,50,100,250,500,1000,2000,4000,8000,12000,16000,18000,20000):
  for d in (0,.3,.8):
@@ -53,6 +60,14 @@ for name,x in [('impulse',imp),('steady',.2*tone(440)),('step',tone(440)*np.wher
    s=spec(y);print('IM3 pair dBc',m,db(np.linalg.norm(s[[500,3100]])/np.linalg.norm(s[[700,1900]])))
 x=.2*tone(1000)
 y=run(x)
+for mode in (0,1):
+ settled=run(np.r_[x,np.zeros(rate)],m=mode)
+ active=settled[2*rate:3*rate]
+ s=spec(active)
+ even=db(s[2000]/s[1000])
+ assert (-49 < even < -38) if mode==0 else (-66 < even < -54)
+ assert abs(np.mean(active))<1e-6
+ assert np.max(abs(settled[3*rate+rate//2:]))<1e-6
 for k in (.125,4):
  err=rms((run(x*k)/k-y)[-rate:])/rms(y[-rate:])
  print('calibration relative error',k,db(err));assert err<.001

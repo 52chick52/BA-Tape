@@ -38,7 +38,7 @@ int main(int argc, char **argv) {
     ScopedJuceInitialiser_GUI gui;
     if (argc > 1) {
         MemoryBlock state;
-        check(File::getCurrentWorkingDirectory().getChildFile(argv[1]).loadFileAsData(state), "read 0.1.0 state");
+        check(File::getCurrentWorkingDirectory().getChildFile(argv[1]).loadFileAsData(state), "read 0.1.1 state");
         auto restored = std::make_unique<Processor>();
         restored->setStateInformation(state.getData(), int(state.getSize()));
         restored->prepareToPlay(48000, 128);
@@ -48,7 +48,7 @@ int main(int argc, char **argv) {
         restored->processBlock(silence, m);
         check(restored->getCurrentProgram() == 3 && std::abs(restored->values[0]->load() - 54.f) < .001f &&
               std::abs(restored->values[2]->load() - 76.f) < .001f && restored->tape.learned.load() > 0.f, "old session recall");
-        std::puts("Restored 0.1.0 Vocal Density parameters and learned calibration.");
+        std::puts("Restored 0.1.1 Vocal Density parameters and learned calibration.");
     }
     auto proc = std::make_unique<Processor>();
     auto &p = *proc;

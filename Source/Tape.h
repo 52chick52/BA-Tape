@@ -61,10 +61,15 @@ struct Kernel {
     }
 };
 struct Model {
-    float field, hf, lf, memory, knee, depth, relax;
+    float field, hf, lf, memory, knee, depth, relax, dcRate, firstWeight;
 };
 struct Channel {
-    float dry[64]{}, low = 0, mid = 0, mag = 0, prev = 0, root = 1, last = 0, soft = 1;
+    // A small offset models asymmetry in the record path. The primitive
+    // below subtracts its quiescent value and restores unity small-signal slope.
+    static constexpr float bias = .028f;
+    static constexpr float rest = 1.0003919232f; // sqrt(1 + bias^2)
+    float dry[64]{}, low = 0, mid = 0, mag = 0, prev = 0, root = rest, last = 0, soft = 1;
+    float dc = 0, previousDomain = 0;
     float record[128]{}, delta[8][128]{}, pad[64]{};
     float lfState = 0, playback = 0, preDry = 0, preWet = 0;
     // Each phase contains 4k + 1 taps. Sum in the original four-lane
@@ -107,14 +112,21 @@ struct Channel {
             float a = factor == 1 ? u : dot<taps>(f.h[p], record + j);
             // Relaxing remanence in the effective field. Subtract the
             // unit-slope branch before decimation to keep dry phase exact.
-            float memoryGain = 1 + m.memory * mag * mag;
+            float memoryGain = 1 - m.memory * mag * mag;
             float z = a * m.field * memoryGain;
-            float r = std::sqrt(1 + z * z);
-            float s = z / r;
-            mag += m.relax * (s - mag);
+            float biased = z + bias;
+            float r = std::sqrt(1 + biased * biased);
             // Rationalised first antiderivative differences for both knees.
             float r2 = std::sqrt(1 + .25f * z * z);
-            float d = (z + prev) * ((1 - m.knee) / (r + root) + m.knee / (r2 + soft) - .5f);
+            float first = ((z + prev + 2 * bias) / (r + root) - bias / rest);
+            float d = m.firstWeight * first + (z + prev) * (m.knee / (r2 + soft) - .5f);
+            // Keep a bounded magnetic state. Motion away from equilibrium
+            // unpins domains. On reversal the state initially only relaxes.
+            float domain = first;
+            float gap = domain - mag;
+            float motion = std::max(0.f, (domain - previousDomain) * gap);
+            mag += (m.relax + .16f * motion) * gap;
+            previousDomain = domain;
             root = r;
             prev = z;
             soft = r2;
@@ -136,7 +148,10 @@ struct Channel {
             (y / factor + shelf * playback - m.lf * (1 - bass) * lfState) / (1 + shelf + m.lf * bass);
         lfState += bass * (decoded - lfState);
         playback += treble * (decoded - playback);
-        pad[pos] = decoded;
+        // Reject only the offset in the nonlinear residual. Dry samples
+        // and the time-aligned reference never pass through a high-pass.
+        dc += m.dcRate * (decoded - dc);
+        pad[pos] = decoded - dc;
         return pad[(pos + 64 - latency + (factor == 1 ? 1 : taps - 1)) & 63];
     }
 };
@@ -149,17 +164,17 @@ class Tape {
     Ramp drive, mix, master, out, automatic, trim, fade;
     int pos = 0, q = 1, slew = 0, window = 0, count = 0, active = 0, hold = 0;
     double sum = 0, energy = 0, ref = 0, wet = 0;
-    float bass = 0, treble = 0, weight = 0, relax[4]{}, smooth = 0, correction = 1, goal = 1;
+    float dcRate = 0, bass = 0, treble = 0, weight = 0, relax[4]{}, smooth = 0, correction = 1, goal = 1;
     bool first = true, sleeping = true;
     Model modelFor(float d, float m, float cal) const {
         float intensity = d * d;
-        return {cal * (.55f + d * (2.5f - 1.4f * m) + intensity * (16 - 13 * m)),
-                d * (.52f - .35f * m),
-                d * (.22f - .32f * m),
-                d * (.17f - .105f * m),
-                .08f + .68f * m,
-                d * (1.65f - .65f * d) * (1 - .45f * m),
-                relax[q]};
+        return {cal * (.64f + d * (6.3f - 5.25f * m) + intensity * (7.f - 4.51f * m)),
+                d * (.035f - .045f * m),
+                d * (-.29f + .04f * m),
+                d * (.110f - .065f * m),
+                .18f + .58f * m,
+                d * (1.85f - .91f * d) * (1 - .435f * m),
+                relax[q], dcRate, (.82f - .58f * m) * (Channel::rest * Channel::rest * Channel::rest)};
     }
     void learn(float power) {
         sum += power;
@@ -248,13 +263,14 @@ class Tape {
         slew = int(rate * .02);
         window = int(rate * .01);
         auto pole = [rate](double hz) { return float(1 - exp(-6.28318530718 * hz / rate)); };
-        bass = pole(145);
+        dcRate = pole(4);
+        bass = pole(155);
         treble = pole(3200);
         weight = pole(1500);
         smooth = float(1 - exp(-1 / (rate * .45)));
         for (int i = 0; i < 4; i++) {
             bank[i].init(i);
-            relax[i] = pole(760.0 / (1 << i));
+            relax[i] = pole(510.0 / (1 << i));
         }
         reset();
     }

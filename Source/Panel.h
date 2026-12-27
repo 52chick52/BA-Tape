@@ -484,7 +484,7 @@ struct Panel final : AudioProcessorEditor, Timer {
         for (int x : {174, 786})
             for (int y : {16, 26, 36})
                 plate(g, x, y, 140, 4, 2, ink, ink);
-        label(g, "BA  TAPE", 456, 27, 188, 23, ink);
+        label(g, "BA TAPE II", 456, 27, 188, 21, ink);
         screw(g, 470, 27);
         screw(g, 630, 27);
         plate(g, 22, 55, 521, 293, 15, Colour(0xff2a211c), Colour(0xff100e0e));

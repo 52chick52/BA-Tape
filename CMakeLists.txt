@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.22)
-project(BATape VERSION 0.1.1 LANGUAGES C CXX)
+project(BATape VERSION 0.2.0 LANGUAGES C CXX)
 set(CMAKE_CXX_STANDARD 17)
 enable_testing()
 add_executable(measure Tests/measure.cpp)
@@ -14,9 +14,9 @@ if(PLUGIN)
   if(APPLE)
     set(formats AU)
   endif()
-  juce_add_plugin(BATape COMPANY_NAME "BA" BUNDLE_ID audio.ba.tape
-    PLUGIN_MANUFACTURER_CODE BaAu PLUGIN_CODE BaTp FORMATS ${formats}
-    PRODUCT_NAME "BA Tape" AU_MAIN_TYPE kAudioUnitType_Effect)
+  juce_add_plugin(BATape COMPANY_NAME "BA" BUNDLE_ID audio.ba.tape2
+    PLUGIN_MANUFACTURER_CODE BaAu PLUGIN_CODE BaT2 FORMATS ${formats}
+    PRODUCT_NAME "BA Tape II" AU_MAIN_TYPE kAudioUnitType_Effect)
   target_sources(BATape PRIVATE Source/Plugin.cpp)
   target_compile_definitions(BATape PUBLIC JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0 JUCE_VST3_CAN_REPLACE_VST2=0)
   target_link_libraries(BATape PRIVATE juce::juce_audio_processors juce::juce_dsp)

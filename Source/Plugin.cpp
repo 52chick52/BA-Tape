@@ -62,10 +62,10 @@ struct Processor final : AudioProcessor {
         return a == l.getMainOutputChannelSet() &&
                (a == AudioChannelSet::mono() || a == AudioChannelSet::stereo());
     }
-    const String getName() const override { return "BA Tape"; }
+    const String getName() const override { return "BA Tape II"; }
     bool acceptsMidi() const override { return false; }
     bool producesMidi() const override { return false; }
-    double getTailLengthSeconds() const override { return .02; }
+    double getTailLengthSeconds() const override { return .5; }
     void prepareToPlay(double sr, int) override {
         rate = float(sr);
         tape.prepare(sr);

@@ -16,7 +16,7 @@ constexpr auto global = kAudioUnitScope_Global;
 
 void check(OSStatus result, const char *what) {
     if (result != noErr) {
-        std::fprintf(stderr, "BA Tape AU test failed at %s (%d)\n", what, int(result));
+        std::fprintf(stderr, "BA Tape II AU test failed at %s (%d)\n", what, int(result));
         std::exit(1);
     }
 }
@@ -160,9 +160,9 @@ void run(AudioComponent component, UInt32 channels) {
 } // namespace
 
 int main() {
-    AudioComponentDescription desc{'aufx', 'BaTp', 'BaAu', 0, 0};
+    AudioComponentDescription desc{'aufx', 'BaT2', 'BaAu', 0, 0};
     auto component = AudioComponentFindNext(nullptr, &desc);
-    require(component != nullptr, "find aufx BaTp BaAu");
+    require(component != nullptr, "find aufx BaT2 BaAu");
     run(component, 1);
     run(component, 2);
 }

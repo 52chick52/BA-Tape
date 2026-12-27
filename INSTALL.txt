@@ -1,18 +1,22 @@
-BA Tape 0.1.1 preview for Logic Pro
+BA Tape II 0.2.0 preview for Logic Pro
 
-Intel installer
+Intel Mac installer
 
-1. Quit Logic Pro. If updating, back up your previous BA Tape.component.
-2. Open BA-Tape-macOS.pkg and follow the Installer prompts.
-3. Open Logic. Select Audio FX > Audio Units > BA > BA Tape.
+1. Quit Logic Pro. Leave the original BA Tape installed.
+2. Open BA-Tape-II-Intel.pkg and follow the Installer prompts.
+3. Open Logic. Select Audio FX > Audio Units > BA > BA Tape II.
 4. Play a loud section. Wait for SET, then try Track with 25% Drive.
 
-The installer uses /Library/Audio/Plug-Ins/Components. Keep only one
-copy of BA Tape.component. A previous manual installation in your
-home folder may take precedence.
+BA Tape II has a separate Audio Unit identity. Existing projects
+continue to use the original BA Tape. Try the two plug-ins one
+at a time at matching levels to compare them.
 
-If BA Tape is missing, open Logic Pro > Settings > Plug-in Manager.
-Select BA Tape and choose Reset & Rescan Selection.
+The installer places BA Tape II.component in
+/Library/Audio/Plug-Ins/Components. A second copy of BA Tape II
+in your home folder may take precedence. Keep just one copy of II.
+
+If BA Tape II is missing, open Logic Pro > Settings > Plug-in Manager.
+Select BA Tape II and choose Reset & Rescan Selection.
 
 This preview has an unsigned installer and an ad hoc signed plug-in.
 Apple has not notarized it. Leave macOS security protections enabled.
@@ -23,5 +27,5 @@ Optional universal component ZIP for developers
 
 For the separate component archive only, unzip it and use Finder's
 Go to Folder command to open ~/Library/Audio/Plug-Ins/Components.
-With Logic closed, put BA Tape.component there instead of installing
-the Intel package. Back up any older copy first.
+With Logic closed, put BA Tape II.component there instead of installing
+the Intel package. Back up any older copy of BA Tape II first.
