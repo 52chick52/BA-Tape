@@ -1,4 +1,90 @@
-# BA Tape engineering report
+# BA Tape II engineering report
+
+## 0.2.0 · Intel preview
+
+[Installer build](https://github.com/52chick52/BA-Tape/actions/runs/52079170870) · [Signal tests](https://github.com/52chick52/BA-Tape/actions/runs/52079170872) · [Release logs and checksum](https://github.com/52chick52/BA-Tape/releases/tag/v0.2.0-pkg)
+
+BA Tape II intentionally changes the sound. It uses `aufx BaT2 BaAu` and `audio.ba.tape2`. Installing the package leaves the old `BA Tape.component` and its identity in place. Existing projects still require the original component. The new processor loaded a test state and learned calibration from 0.1.1 in the JUCE harness. Logic does not automatically migrate sessions between these two AU identities.
+
+### What changed
+
+The aim was to keep the weight of a driven track while reducing rough interaction between strong low notes and the top end. Before saturation, a low shelf centred around 155 Hz reduces the field seen by deep bass. The treble boost is much smaller than in 0.1.1. The inverse shelving stage acts on the nonlinear difference. A second, broader saturation curve contributes more in Master, which uses a lower field strength and less of that difference.
+
+The first curve uses the function `f(z) = z / sqrt(1 + z²)` with a small asymmetry. The model offsets its argument by 0.028, subtracts the resting value and normalizes the slope at zero. Its analytic first antiderivative is evaluated between consecutive samples using a rationalized divided difference. This introduces even as well as odd harmonics. A bounded state follows the average magnetic response. Movement in the direction of the remaining gap accelerates the state change. A large state temporarily reduces subsequent drive. The 4 Hz DC rejection stage affects only the nonlinear difference. The reported tail is 0.5 seconds.
+
+This is an original magnetic-memory approximation. It does not solve the full Jiles–Atherton equations. No physical deck was measured. A blind listening comparison would be needed to establish preference against other tape plug-ins. No performance on a particular song follows from these tests.
+
+### Signal comparisons
+
+The comparison uses fresh Linux x86_64 Release builds of the [0.1.1 source](https://github.com/52chick52/BA-Tape/commit/57cc6e2b557583088c3ff6c91406ee0e6c82ac01) and [II](https://github.com/52chick52/BA-Tape/commit/a6f7fbaa5602ffab6f919cc5a594129d0a841a47). Settings were 48 kHz, mono, 2× quality, 100% wet, 0 dB Output, Auto Gain off unless stated. Each run starts with two seconds of a 1 kHz sine at −18 dBFS RMS to fix the input calibration. Each test segment gets a 100 ms lead-in before the one-second Fourier measurement.
+
+To control for saturation strength, a binary search matches the third harmonic of that 1 kHz signal within 0.01 dB. This controls one aspect of the timbre. The levels of the other harmonics can differ. [Matched tests](Results/II/matched.csv) and [equal Drive tests](Results/II/tones.csv) are both available.
+
+| Metric | Original Track 75% | II Track 80.994% |
+| --- | ---: | ---: |
+| Third harmonic relative to the 1 kHz fundamental | −18.700 dBc | −18.702 dBc |
+| Harmonics 7 through 20 together | −39.30 dBc | −42.46 dBc |
+| Sidebands around 7 kHz from 60 Hz bass, 4 to 1 amplitude ratio | −5.00 dBc | −9.42 dBc |
+| In-band residual, 10,007 Hz tone, 20 Hz to 20 kHz | −65.11 dBc | −73.20 dBc |
+| Crest factor change on an exponentially decaying three-tone burst | −4.64 dB | −3.77 dB |
+| THD at −18 dBFS RMS | 12.07% | 11.96% |
+| THD after raising the sine to −6 dBFS RMS | 15.39% | 21.06% |
+
+The [Drive sweep](Results/II/drive.csv) measured the second through twentieth harmonics of a calibrated 1 kHz tone. Total harmonic distortion rose at every 1% Drive increment in both modes. The tiny reading at zero is the numerical floor of the 32-bit input tone. The samples themselves pass unchanged apart from the fixed delay.
+
+**Tradeoff.** Strong sustained notes after learning can distort more in II. At the same 75% Track Drive and −6 dBFS RMS, THD was 19.08% in II and 15.39% in 0.1.1. Back off Drive, blend in dry signal or use Master if a loud chorus gets rough. At 50% Drive and the calibration level the new Track measured 4.49% THD and Master measured 0.21%.
+
+**Wider check.** The [frequency sweep](Results/II/sweep.csv) combines five low frequencies (47–233 Hz), four high frequencies (3,103–9,913 Hz) and two amplitude ratios (equal and four to one) at five matched settings. For each signal we sum the power of eight pairs of sidebands at multiples of the low frequency either side of the high tone, relative to that tone. This measures selected intermodulation products. Sideband levels decreased in 198 of 200 tests by a median of 1.51 dB across the full set. Both exceptions used equal amplitudes, the highest Track pair and 233 Hz bass. The increases were 0.27 and 0.48 dB. These figures do not measure audibility or musical quality.
+
+**Aliasing and DC.** The separate [quality test](Results/II/alias.csv) uses 10,007 Hz, 0.2 peak, Track at 85% and 48 kHz. At this sample rate H2 is a real 20,014 Hz component. It is now measured separately from folded products. Across 1×, 2×, 4× and 8× the energy outside the fundamental and H2 was −38.08, −74.84, −95.93 and −108.67 dBc. Use 2× or higher for bright inputs. The [decay test](Results/II/decay.csv) ran 48 combinations of sample rate, mode and quality with Drive at 100%. The largest absolute average offset on a steady sine was below −123 dBFS. The largest sample after half a second of silence following an asymmetric burst was below −141 dBFS. The Linux DSP harness also passed GCC 14.2 AddressSanitizer and UndefinedBehaviorSanitizer checks with leak detection disabled.
+
+[Frequency response](Results/II/response.csv) · [Sines](Results/II/sines.csv) · [Dynamics and Auto Gain](Results/II/dynamics.csv). Mode 0 is Track, mode 1 is Master. The first two tables use fundamental gain. Loudness matching is an estimate. For example, at 80% Track Drive, a sudden level step still read 1.38 dB low over the last second of the three-second test.
+
+### Apple build and CPU
+
+The package installed on Intel macOS 26.7.3. Apple auval passed and the registered Audio Unit rendered at 48 kHz in mono and stereo. Each layout passed a bit-exact dry comparison for 500 blocks with 40 samples of delay. Driven renders produced a third harmonic. The tests verified calibration, all 15 presets plus Default, bypass and offline rendering in the JUCE harness. Logic Pro 11.2 on Sequoia and installation on a 2018 MacBook Pro remain untested. The component is ad hoc signed, the installer is unsigned and there is no Apple notarization.
+
+Installer SHA-256 `d18c99b575deca78af0bc2444c2868b2738818d0a7a5cd458c6ce487bc28f0ad`
+
+Each pair below shows **0.1.1 → II** in percent of one core, lower is better. The [audio-only comparison](https://github.com/52chick52/BA-Tape/releases/download/v0.2.0-pkg/compare.csv) used one stereo instance at 48 kHz, 128 frames and 65% Drive, Auto Gain on, after calibration. The dry case sets Drive to zero. Results use the median of eight three-second CPU measurements in alternating order.
+
+| Quality | Track | Master | Dry |
+| --- | ---: | ---: | ---: |
+| 1× | 0.558% → 0.633% | 0.567% → 0.634% | 0.019% → 0.019% |
+| 2× | 1.175% → 1.327% | 1.206% → 1.341% | 0.018% → 0.018% |
+| 4× | 2.178% → 2.429% | 2.271% → 2.542% | 0.019% → 0.019% |
+| 8× | 4.143% → 4.738% | 4.149% → 4.793% | 0.018% → 0.018% |
+
+The [previous editor](https://github.com/52chick52/BA-Tape/releases/download/v0.2.0-pkg/editor-before.csv) and [new editor](https://github.com/52chick52/BA-Tape/releases/download/v0.2.0-pkg/editor.csv) benchmarks also test 1×, 4× and 8×. These 2× figures use the Vocal Density preset with fixed calibration. They measure elapsed time for one second of sequential audio and optional offscreen drawing across all instances. A figure above 100% exceeds the time available on one core. Logic can schedule audio and UI separately. These short runs can fluctuate.
+
+| Instances | All windows closed | All windows open |
+| --- | ---: | ---: |
+| 1 stereo | 0.87% → 0.86% | 5.03% → 4.89% |
+| 10 mono | 4.09% → 4.38% | 30.47% → 41.79% |
+| 24 mono | 10.67% → 10.51% | 55.86% → 71.46% |
+| 40 mono | 16.11% → 16.94% | 95.38% → 229.43% |
+
+### Reproducing the comparison
+
+Run these commands from the root of a fresh checkout with full history and NumPy available. The scripts label rows with the executable paths. Archived CSVs shorten those labels to 0.1.1 and II.
+
+```sh
+mkdir -p old
+git archive 57cc6e2b557583088c3ff6c91406ee0e6c82ac01 Source Tests/measure.cpp | tar -x -C old
+c++ -std=c++17 -DNDEBUG -O3 old/Tests/measure.cpp -o old/measure
+c++ -std=c++17 -DNDEBUG -O3 Tests/measure.cpp -o ii
+python3 Measurements/tones.py old/measure ./ii > tones.csv
+python3 Measurements/match.py old/measure ./ii > matched.csv
+python3 Measurements/sidebands.py matched.csv old/measure ./ii > sweep.csv
+python3 Measurements/decay.py ./ii > decay.csv
+python3 Measurements/drive.py ./ii > drive.csv
+mkdir -p signal-check
+(cd signal-check && python3 ../Tests/analyse.py ../ii)
+```
+
+## Historical reports for the original BA Tape
+
+The sections below and older files directly under Results describe earlier versions. The current signal results are in [Results/II](Results/II).
 
 ## 0.1.1 update
 
