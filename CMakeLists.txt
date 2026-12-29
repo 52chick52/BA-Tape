@@ -1,0 +1,28 @@
+cmake_minimum_required(VERSION 3.22)
+project(BAClip VERSION 0.1.0 LANGUAGES C CXX)
+set(CMAKE_CXX_STANDARD 17)
+enable_testing()
+add_executable(measure Tests/measure.cpp)
+add_test(NAME DSP COMMAND measure)
+option(PLUGIN "Build JUCE processor and editor" ON)
+if(PLUGIN)
+  include(FetchContent)
+  FetchContent_Declare(JUCE URL https://codeload.github.com/juce-framework/JUCE/tar.gz/refs/tags/8.0.6
+    URL_HASH SHA256=95752f8e8b37d802b4c10182bc757de7d88f0c8899e879afa8798589be306a11)
+  FetchContent_MakeAvailable(JUCE)
+  set(formats VST3)
+  if(APPLE)
+    set(formats AU)
+  endif()
+  juce_add_plugin(BAClip COMPANY_NAME "BA" BUNDLE_ID audio.ba.clip
+    PLUGIN_MANUFACTURER_CODE BaAu PLUGIN_CODE BaCl FORMATS ${formats}
+    PRODUCT_NAME "BA Clip" AU_MAIN_TYPE kAudioUnitType_Effect)
+  target_sources(BAClip PRIVATE Source/Plugin.cpp)
+  target_compile_definitions(BAClip PUBLIC JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0 JUCE_VST3_CAN_REPLACE_VST2=0)
+  target_link_libraries(BAClip PRIVATE juce::juce_audio_processors juce::juce_dsp)
+  # Tests/smoke.cpp includes the processor and reuses JUCE from the static archive.
+  add_executable(smoke EXCLUDE_FROM_ALL Tests/smoke.cpp)
+  target_include_directories(smoke PRIVATE "${juce_SOURCE_DIR}/modules")
+  target_compile_definitions(smoke PRIVATE JUCE_GLOBAL_MODULE_SETTINGS_INCLUDED=1 JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0)
+  target_link_libraries(smoke PRIVATE BAClip)
+endif()

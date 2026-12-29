@@ -1,0 +1,121 @@
+name: BA Clip PKG
+on:
+  workflow_dispatch:
+  push:
+    branches: [ba-clip-build]
+    paths: ['.github/workflows/clip.yml', 'Package.sh', 'CMakeLists.txt', 'Source/**', 'Tests/**']
+permissions:
+  contents: read
+concurrency:
+  group: ba-clip-pkg-${{ github.ref }}
+  cancel-in-progress: false
+jobs:
+  package:
+    runs-on: macos-26-intel
+    timeout-minutes: 40
+    defaults:
+      run:
+        shell: bash
+    env:
+      CMAKE_BUILD_PARALLEL_LEVEL: '3'
+      MACOSX_DEPLOYMENT_TARGET: '12.0'
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - name: Check the native Intel environment
+        run: |
+          {
+            echo "Build hardware: $(uname -m)"
+            sw_vers
+            xcodebuild -version
+            cmake --version
+          } | tee environment.txt
+          test "$(uname -m)" = x86_64
+      - name: Run Intel DSP tests
+        run: |
+          cmake -S . -B dsp -DPLUGIN=OFF -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES=x86_64 -DCMAKE_OSX_DEPLOYMENT_TARGET=12.0
+          cmake --build dsp --target measure --parallel 3
+          ctest --test-dir dsp -C Release --output-on-failure -V 2>&1 | tee core.log
+      - name: Configure JUCE 8.0.6 and build the x86_64 AU
+        run: |
+          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES=x86_64 -DCMAKE_OSX_DEPLOYMENT_TARGET=12.0
+          cmake --build build --config Release --target BAClip_AU --parallel 3
+      - name: Test the processor and capture the editor
+        run: |
+          cmake --build build --config Release --target smoke --parallel 3
+          cd build
+          ./smoke 2>&1 | tee ../smoke.txt
+          test -s Clip.png
+          cp Clip.png ../Clip.png
+      - name: Sign locally, create and inspect the installer
+        run: |
+          au="build/BAClip_artefacts/Release/AU/BA Clip.component"
+          codesign --force --deep --sign - "$au"
+          lipo "$au/Contents/MacOS/BA Clip" -archs
+          bash Package.sh "$au" 2>&1 | tee package.log
+      - name: Install the package and run Apple AU validation
+        run: |
+          test ! -d "$HOME/Library/Audio/Plug-Ins/Components/BA Clip.component"
+          sudo installer -pkg BA-Clip-Intel.pkg -target / 2>&1 | tee -a package.log
+          pkgutil --pkg-info audio.ba.clip.pkg | tee -a package.log
+          au="/Library/Audio/Plug-Ins/Components/BA Clip.component"
+          codesign --verify --strict "$au"
+          cmp "$au/Contents/MacOS/BA Clip" "build/BAClip_artefacts/Release/AU/BA Clip.component/Contents/MacOS/BA Clip"
+          killall -9 AudioComponentRegistrar || true
+          sleep 3
+          arch -x86_64 /usr/bin/auval -v aufx BaCl BaAu 2>&1 | tee auval.txt
+          grep -q 'AU VALIDATION SUCCEEDED' auval.txt
+      - name: Render the registered AU in mono and stereo
+        run: |
+          clang++ -arch x86_64 -std=c++17 -O2 Tests/InstalledAU.cpp -framework AudioToolbox -framework CoreFoundation -o installed-test
+          ./installed-test 2>&1 | tee render.txt
+          shasum -a 256 -c SHA256SUMS.txt
+      - uses: actions/upload-artifact@v6
+        with:
+          name: BA-Clip-Installer
+          path: |
+            BA-Clip-Intel.pkg
+            SHA256SUMS.txt
+            auval.txt
+            core.log
+            package.log
+            render.txt
+            environment.txt
+            smoke.txt
+            Clip.png
+          if-no-files-found: error
+      - name: Preserve diagnostics on failure
+        if: failure()
+        uses: actions/upload-artifact@v6
+        with:
+          name: BA-Clip-Diagnostics
+          path: |
+            auval.txt
+            core.log
+            package.log
+            render.txt
+            environment.txt
+            smoke.txt
+            Clip.png
+          if-no-files-found: ignore
+  publish:
+    needs: package
+    if: github.repository == '52chick52/BA-Tape' && github.ref == 'refs/heads/ba-clip-build'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      actions: read
+    steps:
+      - uses: actions/download-artifact@v6
+        with:
+          name: BA-Clip-Installer
+      - name: Publish the verified Intel installer preview
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          sha256sum -c SHA256SUMS.txt
+          gh release create clip-v0.1.0-pkg BA-Clip-Intel.pkg SHA256SUMS.txt auval.txt render.txt smoke.txt core.log package.log environment.txt Clip.png \
+            --target "$GITHUB_SHA" --prerelease --latest=false --title "BA Clip 0.1.0 · Intel Audio Unit" \
+            --notes "Quit Logic, open BA-Clip-Intel.pkg, then reopen Logic. Select Audio FX → Audio Units → BA → BA Clip. This Intel build targets macOS 12 or later. The installed Audio Unit passed Apple auval and mono and stereo render checks on the build Mac. The component is ad hoc signed. The installer is unsigned and Apple has not notarized it. Keep macOS security protections enabled. Hands-on testing in Logic Pro is still pending."
