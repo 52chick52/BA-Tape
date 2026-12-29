@@ -1,8 +1,14 @@
-# BA Clip
+# BA Clip · 0.1.0
+
+**[Download for Intel Mac (.pkg)](https://github.com/52chick52/BA-Tape/releases/download/clip-v0.1.0-pkg/BA-Clip-Intel.pkg)** · [One-page guide](BA-Clip-Guide.pdf) · [Release and validation logs](https://github.com/52chick52/BA-Tape/releases/tag/clip-v0.1.0-pkg)
+
+![BA Clip running on the Intel build Mac with test transients](https://github.com/52chick52/BA-Tape/releases/download/clip-v0.1.0-pkg/Clip.png)
 
 BA Clip is a mono and stereo peak clipper for Intel Macs. Pull the white line down through the loudest hits. Mint shows the signal left after the selected curve. Coral shows the part of the input peaks that the curve removes.
 
 ## Install in Logic
+
+BA Clip is a separate Audio Unit. The installer leaves BA Tape and BA Mix Scope in place. [Build 52589036040](https://github.com/52chick52/BA-Tape/actions/runs/52589036040) installed this package on Intel macOS 26.7.3. It passed Apple AU validation and mono and stereo rendering checks. Hands-on testing in Logic Pro 11.2 on Sequoia remains outstanding.
 
 Quit Logic, open **BA-Clip-Intel.pkg** and follow Installer. Reopen Logic and select **Audio FX → Audio Units → BA → BA Clip**. If needed, select BA Clip in Logic’s Plug-in Manager and choose Reset & Rescan Selection. The package installs only `/Library/Audio/Plug-Ins/Components/BA Clip.component`.
 

@@ -19,3 +19,20 @@ The CSV files here were measured on Linux x86_64 using the C++ core and NumPy. T
 - [Folded energy](Results/folded.csv) measures 20 Hz to 20 kHz excluding the 10,007 Hz carrier on a one-second coherent FFT. With a 0.5 peak amplitude at 48 kHz, the hard curve reduced folded components plus noise by 9.23 dB compared with simple sample clipping. A development version without the final guard reduced this by 33.14 dB, but let isolated impulses overshoot by up to 4.44 dB. Heavy clipping can still produce audible distortion.
 
 The C++ suite checks odd and small block lengths, automation, exact delayed bypass even above full scale, stereo channel isolation and stability. The JUCE processor test exercises the editor, graph dragging and scaling, fine adjustment, resetting, typed values, frozen history, output metering, recall and deterministic offline rendering. Its screenshot uses generated test transients through the actual processor. A 25-frame offscreen paint benchmark and a closed-editor benchmark run outside a DAW, so the reported elapsed times can vary with other work on the build machine.
+
+## Intel installer checks
+
+[Build 52589036040](https://github.com/52chick52/BA-Tape/actions/runs/52589036040) used a native x86_64 Mac running macOS 26.7.3 and Xcode 26.6. The downloaded package contains the Intel Audio Unit `aufx BaCl BaAu`, bundle `audio.ba.clip`, with minimum macOS 12.0. Its SHA-256 digest is `5fb2b192f6daa90672754b4931fbe0f24b18a9188f3f52a5b889aadca9a648dd`.
+
+[Apple validation](https://github.com/52chick52/BA-Tape/releases/download/clip-v0.1.0-pkg/auval.txt) passed after installation. [Registered AU renders](https://github.com/52chick52/BA-Tape/releases/download/clip-v0.1.0-pkg/render.txt) reproduced the quiet test signals bit for bit after 40 samples of delay over 500 blocks per layout at 48 kHz. The 1 kHz over-threshold test measured a −12.00 dBFS sample peak with Threshold at −12 dB and a third harmonic of −20.86 dBFS on every tested channel.
+
+[Audio core timing](https://github.com/52chick52/BA-Tape/releases/download/clip-v0.1.0-pkg/core.log) used a 48 kHz signal, 128-sample buffers and a −6 dB threshold. Each test serially processed one second of audio. The figures express elapsed time as a percentage of the time available to one CPU core. This is one short run on the build Mac.
+
+| Instances | Hard | Soft |
+| --- | ---: | ---: |
+| 1 stereo | 0.43% | 0.50% |
+| 10 mono | 2.26% | 2.53% |
+| 24 mono | 5.40% | 6.37% |
+| 40 mono | 8.89% | 9.73% |
+
+A [separate processor test](https://github.com/52chick52/BA-Tape/releases/download/clip-v0.1.0-pkg/smoke.txt) measured 0.505% of one core with one stereo instance in Hard and the editor closed. Including 25 full offscreen paints in the same sequential test measured 8.179%. Logic schedules its graphics separately. These timings do not predict CPU usage in a specific session.
