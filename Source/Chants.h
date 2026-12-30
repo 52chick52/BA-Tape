@@ -129,6 +129,62 @@ inline float similarity(const Take& a,const Attack& x,const Take& b,const Attack
     float weight=std::abs(x.weight-y.weight);
     return .74f*std::clamp(corr,0.f,1.f)+.16f*std::max(0.f,1.f-colour)+.10f*(1.f-weight);
 }
+// When different voices have very different vowels, their internal peaks
+// need not resemble each other. Find isolated words after a clear rest.
+// Require both tracks to show a consistent sequence of such boundaries.
+struct Word {
+    float at, length;
+};
+inline std::vector<Word> boundaries(const Take& take,float seconds) {
+    std::vector<float> levels;
+    for(auto frame:take.env)levels.push_back(frame.amp);
+    auto q=levels.begin()+levels.size()/10;
+    std::nth_element(levels.begin(),q,levels.end());
+    float floor=*q;
+    if(floor>.035f)return {};
+    float gate=std::max(.008f,4.5f*floor);
+    std::vector<Word> result;
+    int from=-1,last=-1;
+    float peak=0;
+    auto finish=[&] {
+        if(from>=0 && (last-from)*seconds>.052 && peak>std::max(.10f,2*gate))
+            result.push_back({from*seconds,(last-from+1)*seconds});
+    };
+    for(int i=0;i<int(take.env.size());++i) {
+        auto v=take.env[size_t(i)].amp;
+        if(v<gate)continue;
+        if(from<0 || (i-last)*seconds>.100f) {
+            finish();from=i;peak=0;
+        }
+        peak=std::max(peak,v);last=i;
+    }
+    finish();
+    return result;
+}
+inline std::vector<Cue> separated(const Take& a,const Take& b,float dt) {
+    auto x=boundaries(a,dt),y=boundaries(b,dt);
+    if(x.size()<3 || y.size()<3)return {};
+    // Avoid collapsing a continuous phrase to a single edit.
+    if(2*(a.attacks.size()+b.attacks.size())>5*(x.size()+y.size()))return {};
+    std::vector<Cue> out;
+    size_t j=0;
+    float lengths=0;
+    for(auto w:x) {
+        while(j<y.size() && y[j].at<w.at-.140f)++j;
+        if(j==y.size())break;
+        if(y[j].at>w.at+.140f)continue;
+        float offset=y[j].at-w.at;
+        if(std::abs(offset)>.14f)continue;
+        float overlap=std::min(w.length,y[j].length)/std::max(w.length,y[j].length);
+        if(overlap<.4f)continue;
+        ++j;
+        lengths+=overlap;
+        out.push_back({w.at,offset,.55f+.40f*overlap});
+    }
+    if(out.size()<3 || out.size()<.9f*std::max(x.size(),y.size()) || lengths<.62f*out.size())return {};
+    return out;
+}
+
 struct Match {
     int g, d;
     float advance, fit, weight, total;
@@ -145,6 +201,7 @@ inline std::vector<Cue> chants(const float* guide,const float* dub,int samples,d
     const int hop=int(std::round(rate*.004));
     auto a=extract(guide,samples,rate,hop), b=extract(dub,samples,rate,hop);
     if(a.attacks.empty() || b.attacks.empty())return {};
+    auto words=separated(a,b,float(hop/rate));
     std::vector<Match> matches;
     float bestScore=0;
     int best=-1;
@@ -176,7 +233,7 @@ inline std::vector<Cue> chants(const float* guide,const float* dub,int samples,d
             if(m.total>bestScore) {bestScore=m.total; best=int(matches.size())-1;}
         }
     }
-    if(best<0)return {};
+    if(best<0)return words;
     float weight=0,quality=0;
     std::vector<Cue> result;
     for(int k=best;k>=0;k=matches[std::size_t(k)].parent) {
@@ -194,7 +251,8 @@ inline std::vector<Cue> chants(const float* guide,const float* dub,int samples,d
     meanLag/=float(result.size());
     for(auto& cue:result)spread+=(cue.advance-meanLag)*(cue.advance-meanLag);
     spread=std::sqrt(spread/float(result.size()));
-    if(coverage<std::min(.90f,.685f+3.f*spread) || quality<weight*.73f)return {};
+    if(coverage<std::min(.90f,.685f+3.f*spread) || quality<weight*.73f)return words;
+    if(!words.empty() && (quality<weight*.86f || coverage<.94f))return words;
     if(result.size()==1 && (a.attacks.size()!=1 || b.attacks.size()!=1 ||
                             quality<weight*.89f || result.front().time<.005f ||
                             result.front().time+result.front().advance<.005f))return {};

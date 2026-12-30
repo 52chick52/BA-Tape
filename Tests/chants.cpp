@@ -96,6 +96,25 @@ int main() {
         verify(identical.size()==8,"identical inputs");
         for(auto m:identical)verify(m.advance==0,"identical take moved");
     }
+    // Separated words: a soft initial consonant and very different vowels.
+    // Do not align the loudest vowel when the consonants are in the same rhythm.
+    {
+        constexpr int sr=9600;
+        Signal a(6*sr),b(6*sr);
+        int offsets[]={48,-34,27,-16,67,42,-36,58};
+        for(int j=0;j<8;++j) {
+            for(int k=0;k<sr/3;++k) {
+                double t=double(k)/sr;
+                int i=sr/4+j*sr*2/3+k;
+                a[i]=float((t<.015?.063:.65)*std::sin(914*t));
+                b[i+int(offsets[j]*.001*sr)]=float((t<.10?.028:.75)*std::sin(1425*t));
+            }
+        }
+        auto result=ba::chants(a.data(),b.data(),int(a.size()),sr);
+        verify(result.size()==8,"different vowel envelopes");
+        for(int i=0;i<8;++i)
+            verify(std::abs(result[i].advance-offsets[i]*.001)<.012,"consonant time");
+    }
     std::puts("Chants passed early/late, drift, omitted words, isolated attack, null and rejection tests.");
     return 0;
 }
