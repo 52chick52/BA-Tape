@@ -198,8 +198,9 @@ struct Player {
         int next=mapped?p.find(t0):0;
         auto target=[&](double t) {
             float a=0;bool inv=false;
-            if (!vocal && amount>0 && p.phase.confidence>0) {
-                a=p.phase.advance;inv=p.phase.invert;
+            if (!vocal && amount>0) {
+                if(p.phase.confidence>0) a=p.phase.advance;
+                inv=p.phase.invert;
             }
             if(mapped && next>0 && t<p.span) a=p.moves[next-1].advance*amount;
             set(a,inv);

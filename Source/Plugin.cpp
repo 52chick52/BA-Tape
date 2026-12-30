@@ -85,6 +85,7 @@ struct Processor final : AudioProcessor, private Timer {
         }
         std::lock_guard<std::mutex> lock(node->state);
         node->enabled=on;node->group=group;node->guide=guide;node->strength=amount;
+        if(!gang)p.phase.layers=p.matched;
         if(guide)p={};
         node->plans.publish(p);
         node->stage=p.valid()?matched:ready;

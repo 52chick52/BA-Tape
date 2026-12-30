@@ -35,7 +35,7 @@ struct Key final:Button {
 };
 struct Row {
     String title,result,note;
-    bool self=false,guide=false,hit=false;
+    bool self=false,guide=false,hit=false,issue=false;
     float ms=0;
     std::vector<float> distribution;
 };
@@ -70,6 +70,17 @@ struct ListView final:Component {
                         r.result=std::abs(r.ms)<.005f?"On time":String(std::abs(r.ms),2)+(r.ms>0?" ms earlier":" ms later");
                         r.note=p.phase.invert?"Flipped":"Normal";
                     }
+                } else if(!gang && (stage==missed || p.phase.invert)) {
+                    r.issue=true;
+                    switch(p.phase.issue) {
+                        case PhaseIssue::track:   r.result="Check input";break;
+                        case PhaseIssue::guide:   r.result="Check guide";break;
+                        case PhaseIssue::attacks: r.result="Hits differ";break;
+                        case PhaseIssue::variable:r.result="Phase varies";break;
+                        case PhaseIssue::clock:   r.result="No overlap";break;
+                        default:                  r.result="Manual";break;
+                    }
+                    r.note=p.phase.invert?"Flipped":"Unchanged";
                 } else if(stage==missed) {r.result="No match";r.note="Unchanged";}
                 else {r.result="Ready";r.note="Unchanged";}
             }
@@ -108,7 +119,7 @@ struct ListView final:Component {
                     g.setColour(r.guide?sub:accent);g.fillEllipse(x-4,y+13,8,8);
                 }
             }
-            label(g,r.result,{458,y,144,34},15.8f,r.hit?accent:r.result=="No match"?alert:light);
+            label(g,r.result,{458,y,144,34},15.8f,r.hit?accent:(r.issue||r.result=="No match")?alert:light);
             label(g,r.note,{605,y,115,34},15.4f,r.note=="Flipped"?alert:sub);
         }
         if(rows.size()>4){
@@ -121,10 +132,10 @@ struct ListView final:Component {
 struct Face final:Component, private Timer {
     Processor& processor;
     Ptr n;
-    Key groups[4],make,learn,original,aligned;
+    Key groups[4],make,learn,original,aligned,flip;
     Slider strength;
     ListView view;
-    String title,description,foot,count;
+    String title,description,foot,count,method;
     float progress=-1;
     int lastSig=-1;
     bool setup=false;
@@ -143,6 +154,9 @@ struct Face final:Component, private Timer {
         });
         key(original,{548,358,103,42},"Hear the original group at the same latency.",[this]{processor.hub->audition(n,false);refresh();});
         key(aligned,{655,358,107,42},"Hear the learned corrections for the group.",[this]{processor.hub->audition(n,true);refresh();});
+        if(!gang) {
+            key(flip,{303,376,176,31},"Reverse this track while keeping its timing. Listen to both tracks in mono. Learn group replaces this choice.",[this]{processor.hub->flip(n);refresh();});
+        }
         if(gang) {
             addAndMakeVisible(strength);strength.setBounds(267,377,236,24);
             strength.setSliderStyle(Slider::LinearHorizontal);strength.setTextBoxStyle(Slider::NoTextBox,false,0,0);
@@ -177,6 +191,15 @@ struct Face final:Component, private Timer {
             groups[i].setEnabled(!busy);
         }
         bool needsGuide=guides!=1;
+        if(!gang) {
+            auto p=n->plans.saved();
+            flip.setVisible(!n->guide);
+            flip.setEnabled(!busy && n->enabled);
+            flip.draw(p.phase.invert?"Undo flip":"Flip polarity",p.phase.invert?1:0);
+            method=p.matched>0?"BODY  /  "+String(p.matched)+(p.matched==1?" HIT":" HITS"):
+                   p.valid()?String("WAVEFORM"):String("THIS TRACK");
+            if(local)method="LEARNING";
+        }
         make.draw(n->guide&&!needsGuide?"This is the guide":"Make guide",n->guide&&!needsGuide?1:0);
         make.setEnabled(!busy && (!n->guide||needsGuide));
         count=String(size)+(size==1?" linked track":" linked tracks");
@@ -208,6 +231,25 @@ struct Face final:Component, private Timer {
                (gang?"Replay the chant and adjust Tightness to taste.":"Replay the section. Compare Original and Aligned in mono.");
             if(size>5)foot="Scroll the track list to see more.   /   "+foot;
         } else description=gang?"Press Learn group, then play the chant. Stop to finish.":"Press Learn group, then play 12 seconds of the kit.";
+        if(!gang && !setup && !busy && !needsGuide && n->stage!=incomplete) {
+            if(!hits && !failed)description="For snare layers, make the top mic the guide. Learn several hits.";
+            else if(n->enabled) {
+                auto other=n->guide && v.size()==2 ? (v.front()==n?v.back():v.front()) : n;
+                auto p=other->plans.saved();
+                if(v.size()==2 && hits)title=p.matched>0?"Drum body matched":"Waveform matched";
+                if(p.matched>0)description="Matched the start and body of the hit. Compare the pair in mono.";
+                else if(other->stage==missed) {
+                    switch(p.phase.issue) {
+                        case PhaseIssue::track:description="Check that the sample plays into this plug-in while learning.";break;
+                        case PhaseIssue::guide:description="Check that the guide has audible drum hits.";break;
+                        case PhaseIssue::attacks:description="Play shared hits. Move the sample within 20 ms of the top mic.";break;
+                        case PhaseIssue::variable:description="No stable polarity across hits. Try Flip polarity on the sample.";break;
+                        default:description="Play both tracks at the same time and learn again.";break;
+                    }
+                }
+            }
+            if(!n->guide)foot="Flip polarity affects this track only. Learn again replaces the setting.";
+        }
         view.setVisible(!setup);if(!setup)view.update(v,n);repaint();
     }
     void paint(Graphics& g) override {
@@ -217,6 +259,7 @@ struct Face final:Component, private Timer {
             box(g,{27.f+7*i,37.f-h*.5f,4.3f,float(h)},i==2?light:accent,2.f);
         }
         label(g,String(ba::name).toUpperCase(),{74,14,210,44},29,light,left,true,.04f);
+        if(!gang)label(g,"0.1.1",{260,22,55,32},13,sub,middle);
         label(g,count,{285,20,204,34},16,sub,right);
         g.setColour(edge);g.drawVerticalLine(508,25,50);
         label(g,"GROUP",{524,20,66,34},13,sub,middle,true,.08f);
@@ -229,8 +272,8 @@ struct Face final:Component, private Timer {
                 float y=157.f+55*i;
                 box(g,{44,y+7,34,34},accent.withAlpha(.13f),17);
                 label(g,String(i+1),{44,y+7,34,34},18,accent,middle);
-                String step=i==0?(gang?"Choose your strongest vocal as the guide.":"Start with a guide mic, usually your overheads."):
-                    i==1?(gang?"Add BA Gang to the other voices singing the same words.":"Add BA Phase to the individual close mics you want to align."):
+                String step=i==0?(gang?"Choose your strongest vocal as the guide.":"Start with overheads for a kit or snare top for a sample."):
+                    i==1?(gang?"Add BA Gang to the other voices singing the same words.":"Add BA Phase to each close mic or to your sample track."):
                     (gang?"Press Learn group, play the chant, then stop and replay.":"Press Learn group and play 12 seconds, then replay the kit.");
                 label(g,step,{96,y,615,47},18,light);
             }
@@ -239,6 +282,8 @@ struct Face final:Component, private Timer {
         if(gang) {
             label(g,"TIGHTNESS",{274,354,148,23},13,sub,left,true,.09f);
             label(g,String(n->strength.load())+"%",{415,354,83,23},17,accent,right);
+        } else if(!n->guide) {
+            label(g,method,{242,351,296,23},13,sub,middle,true,.08f);
         } else {
             label(g,"TIMING  +  POLARITY",{242,352,296,28},13,sub,middle,true,.08f);
             label(g,"Automatic",{242,377,296,22},16,light,middle);

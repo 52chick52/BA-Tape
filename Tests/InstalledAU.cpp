@@ -164,9 +164,12 @@ void run(AudioComponent component, UInt32 channels, int latencyFrames) {
 }
 } // namespace
 
-int main() {
+int main(int argc, char **argv) {
+    bool phaseOnly = argc == 2 && std::strcmp(argv[1], "phase") == 0;
+    require(argc == 1 || phaseOnly, "expected optional phase argument");
     struct Product { const char *name; OSType code; int latencyFrames; };
     for (auto p : {Product{"BA Phase", 'BaPh', 1200}, Product{"BA Gang", 'BaGn', 7680}}) {
+        if (phaseOnly && p.code != 'BaPh') continue;
         std::printf("Testing registered %s with no alignment settings\n", p.name);
         AudioComponentDescription desc{'aufx', p.code, 'BaAu', 0, 0};
         auto component = AudioComponentFindNext(nullptr, &desc);

@@ -6,7 +6,7 @@
 #include <vector>
 
 // One static correction per capture. All work in this file happens off the
-// real-time thread. Never infer a delay from a silent microphone or one hit.
+// real-time thread. Keep uncertain tracks at their original time and polarity.
 namespace ba {
 namespace drum_detail {
 using Complex = std::complex<double>;
@@ -45,7 +45,7 @@ public:
 
 // Pick separate attacks from the close mic rather than the usually
 // much busier guide. Keep the analysis bounded even on a very long take.
-inline std::vector<int> attacks(const float* x, int count, double sr) {
+inline std::vector<int> attacks(const float* x, int count, double sr, size_t limit=18) {
     struct Event { double score; int location; };
     const int step = int(std::round(.0015*sr));
     const int blocks = count/step;
@@ -78,7 +78,7 @@ inline std::vector<int> attacks(const float* x, int count, double sr) {
         for (int j : selected)
             if (std::abs(v.location-j) < sr*.055) separate=false;
         if (separate) selected.push_back(v.location);
-        if (selected.size()==18) break;
+        if (selected.size()==limit) break;
     }
     return selected;
 }
@@ -180,9 +180,7 @@ struct Analysis {
 };
 } // namespace drum_detail
 
-inline Phase drums(const float* guide,const float* follower,int samples,double rate) {
-    if (!guide || !follower || !(rate>=8000 && rate<=384000) || samples<.12*rate) return {};
-    const auto selected=drum_detail::attacks(follower,samples,rate);
+inline Phase micMatch(const float* guide,const float* follower,int samples,double rate,const std::vector<int>& selected) {
     if (selected.size()<3) return {};
     drum_detail::Analysis analyse(rate);
     std::vector<drum_detail::Hit> hits;
@@ -218,5 +216,173 @@ inline Phase drums(const float* guide,const float* follower,int samples,double r
                                          +.25*std::min(1.,offsets.size()/8.));
     if (confidence<.5) return {};
     return {float(std::clamp(median/rate,-.020,.020)),centre.invert,float(confidence)};
+}
+namespace drum_detail {
+inline Phase failed(PhaseIssue why) {return {0,false,0,0,why};}
+
+// Refine the 1.5 ms attack bins without using waveform sign. Wire noise,
+// differing gains and dissimilar snare decays must not dictate the phase.
+inline int edge(const float* x,int n,int where,double sr) {
+    const int step=std::max(1,int(std::round(sr*.00025)));
+    const int first=std::max(0,where-12*step);
+    const int last=std::min(n,where+24*step);
+    double maximum=0,energy[38]{};
+    int blocks=(last-first)/step;
+    for(int k=0;k<blocks;++k) {
+        for(int i=0;i<step;++i) {
+            double v=x[first+k*step+i];energy[k]+=v*v;
+        }
+        maximum=std::max(maximum,energy[k]);
+    }
+    for(int k=0;k<blocks;++k) if(energy[k]>.055*maximum) return first+k*step;
+    return where;
+}
+
+inline double middle(std::vector<double> v) {
+    std::sort(v.begin(),v.end());
+    return .5*(v[(v.size()-1)/2]+v[v.size()/2]);
+}
+
+// A local, band-limited copy of each hit for measuring signed correlation.
+// No filter in this file is in the playback path.
+struct Body {
+    std::vector<double> band;
+    bool usable=false;
+    Body(const float* track,int n,int at,double sr,int stride,int pad,int length) {
+        const int count=2*pad+length;
+        band.resize(count);
+        double attack=0,ring=0;
+        for(int k=0;k<count;++k) {
+            double avg=0;
+            for(int i=0;i<stride;++i){
+                int t=at+(k-pad)*stride+i;
+                double v=t>=0&&t<n?track[t]:0;
+                avg+=v;
+                double time=(t-at)/sr;
+                if(time>=-.001 && time<.004)attack+=v*v;
+                if(time>=.004 && time<.016)ring+=v*v;
+            }
+            band[k]=avg/stride;
+        }
+        // An isolated click can excite the analysis filter but has no
+        // acoustic body from which to estimate a stable polarity.
+        if(!(attack>1.e-10 && ring>.025*attack))return;
+        const double low=1.-std::exp(-2*pi*88*stride/sr);
+        const double high=1.-std::exp(-2*pi*430*stride/sr);
+        auto filter=[&](int begin,int inc) {
+            double base=0,lp=0,lp2=0;
+            for(int j=begin;j>=0 && j<count;j+=inc){
+                double v=band[j];base+=low*(v-base);
+                lp+=high*(v-base-lp);lp2+=high*(lp-lp2);band[j]=lp2;
+            }
+        };
+        filter(0,1);filter(count-1,-1);
+        double e=0;
+        for(int i=0;i<length;++i)e+=band[pad+i]*band[pad+i];
+        usable=e*stride>.012*(attack+ring);
+    }
+};
+
+struct Pair { int guide,layer; double lag; };
+inline Phase layerMatch(const float* guide,const float* layer,int n,double sr,
+                        const std::vector<int>& hits) {
+    const auto refs=attacks(guide,n,sr,96);
+    if(refs.empty())return failed(PhaseIssue::guide);
+    std::vector<Pair> pairs;
+    std::vector<double> offsets;
+    for(int i:hits) {
+        int g=*std::min_element(refs.begin(),refs.end(),[&](int x,int y){return std::abs(x-i)<std::abs(y-i);});
+        if(std::abs(g-i)>.026*sr) continue;
+        int a=edge(guide,n,g,sr), b=edge(layer,n,i,sr);
+        if(std::abs(b-a)>.0205*sr) continue;
+        pairs.push_back({a,b,double(b-a)});
+        offsets.push_back(b-a);
+    }
+    if(pairs.empty() || 5*pairs.size()<3*hits.size()) return failed(PhaseIssue::attacks);
+    // Require an actual decaying hit before accepting a one-hit loop.
+    if(pairs.size()==1) {
+        auto decays=[&](const float* x,int at) {
+            int hop=int(.020*sr);
+            if(at+4*hop>n)return false;
+            double early=0,late=0;
+            for(int k=0;k<hop;++k){
+                early+=double(x[at+k])*x[at+k];
+                late+=double(x[at+k+3*hop])*x[at+k+3*hop];
+            }
+            return late<.55*early;
+        };
+        if(!decays(guide,pairs.front().guide) || !decays(layer,pairs.front().layer))
+            return failed(PhaseIssue::attacks);
+    }
+    const double onset=middle(offsets);
+    if(std::abs(onset)>.020*sr) return failed(PhaseIssue::attacks);
+
+    // Search a short interval around the attacks. Search the same global
+    // offset for all hits, never line up an unrelated cycle several ms away.
+    const int stride=std::max(1,int(std::round(sr/12000)));
+    const double rate=sr/stride;
+    const int centre=int(std::round(onset)),radius=int(std::round(.00165*rate));
+    const int length=int(std::round(.018*rate)),pad=int(.012*rate);
+    std::vector<double> window(length);
+    for(int k=0;k<length;++k)window[k]=std::exp(-k/(.007*rate));
+    std::vector<std::vector<double>> scores;
+    for(auto p:pairs){
+        if(std::abs(p.lag-onset)>.0015*sr)continue;
+        Body a(guide,n,p.guide,sr,stride,pad,length),b(layer,n,p.guide+centre,sr,stride,pad,length);
+        if(!a.usable||!b.usable)continue;
+        scores.emplace_back(2*radius+1);
+        for(int d=-radius;d<=radius;++d) {
+            double cross=0,xx=0,yy=0;
+            for(int k=0;k<length;++k) {
+                double x=a.band[pad+k],y=b.band[pad+k+d];
+                double w=window[k];
+                cross+=w*x*y;xx+=w*x*x;yy+=w*y*y;
+            }
+            scores.back()[d+radius]=cross/std::sqrt(1.e-30+xx*yy);
+        }
+    }
+    if(scores.empty() || scores.size()*3<pairs.size()*2 || (scores.size()<3 && hits.size()>=3))
+        return failed(PhaseIssue::variable);
+    double best=-1,chosen=0;
+    int index=0;
+    std::vector<double> merit(2*radius+1);
+    for(int j=0;j<=2*radius;++j) {
+        double v=0;
+        for(const auto& one:scores)v+=one[j];
+        v/=scores.size();
+        double ms=1000.*(j-radius)/rate;
+        // A soft onset prior breaks near-ties between adjacent half cycles.
+        merit[j]=std::abs(v)-.085*ms*ms;
+        if(merit[j]>best && std::abs(centre+(j-radius)*stride)<=.020*sr) {
+            best=merit[j];index=j;chosen=v;
+        }
+    }
+    int support=0;
+    for(const auto& one:scores)if((chosen<0?-1:1)*one[index]>.23)++support;
+    const double minimum=scores.size()==1?.84:scores.size()==2?.66:.41;
+    if(std::abs(chosen)<minimum || 4*support<3*int(scores.size()))return failed(PhaseIssue::variable);
+    double frac=0;
+    if(index>0&&index<2*radius) {
+        double l=merit[index-1],r=merit[index+1],den=2*best-l-r;
+        if(den>1.e-9)frac=.5*std::clamp((r-l)/den,-1.,1.);
+    }
+    double lag=(centre+(index-radius+frac)*stride)/sr;
+    return {float(std::clamp(lag,-.020,.020)),chosen<0,
+            float(std::clamp(.3+.65*std::abs(chosen),.5,.95)),support};
+}
+} // namespace drum_detail
+
+inline Phase drums(const float* guide,const float* follower,int samples,double rate) {
+    if(!guide || !follower || !(rate>=8000 && rate<=384000) || samples<.12*rate)
+        return drum_detail::failed(PhaseIssue::clock);
+    const auto selected=drum_detail::attacks(follower,samples,rate);
+    if(selected.empty())return drum_detail::failed(PhaseIssue::track);
+    auto mic=micMatch(guide,follower,samples,rate,selected);
+    if(mic.confidence>=.72f)return mic;
+    // A weak broadband match can lock to a later cycle of a different
+    // snare. Prefer the onset-anchored body fit if its evidence is strong.
+    auto layer=drum_detail::layerMatch(guide,follower,samples,rate,selected);
+    if(mic.confidence>0 && (layer.confidence<.70f || layer.layers<3))return mic;
+    return layer;
 }
 } // namespace ba

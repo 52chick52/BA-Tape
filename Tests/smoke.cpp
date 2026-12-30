@@ -105,10 +105,77 @@ void snapshot(Effect& p) {
     stream.setPosition(0);stream.truncate();
     expect(juce::PNGImageFormat().writeImageToStream(image,stream),"editor image");
 }
+
+#if !BA_VOCAL
+// No shared noise or transients. Test a live snare mic with a different,
+// fixed sound triggered late, initially reversed upstream of BA Phase.
+void layerCapture() {
+    Playhead host;
+    Effect top,dub;
+    prepare(top,host);prepare(dub,host);
+    top.node->label="Snare top";dub.node->label="Snare sample";
+    auto& hub=*top.hub;
+    Audio a(frames),b(frames),silent(frames);
+    int j=0;
+    for(auto when:times) {
+        std::mt19937 live(192+j),sample(507);
+        int lag=91+(j%3-1)*8;
+        double old=0,prior=0;
+        for(int k=0;k<sr/8;++k){
+            double t=double(k)/sr;
+            double s=sample()*(2./4294967296.)-1.,v=live()*(2./4294967296.)-1.;
+            auto strike=[&](double hz,double rnd,double prev) {
+                return float(.34*(std::sin(6.2831853*(hz*t+.05*(1.-std::exp(-185*t))))*std::exp(-42*t)
+                        +.68*(rnd-prev)*std::exp(-39*t)+.53*rnd*std::exp(-705*t)));
+            };
+            a[when*48+k]=strike(181+j%3,v,old);
+            b[when*48+k+lag]=-strike(191,s,prior);
+            old=v;prior=s;
+        }
+        ++j;
+    }
+    auto learn=[&]{
+        host.running=true;hub.learn(top.node);
+        for(int i=0;i<frames;i+=block) {
+            host.sample=start+i;
+            process(top,a,i);process(dub,b,i);
+        }
+        host.running=false;
+        process(top,silent,0);process(dub,silent,0);
+        for(int i=0;i<1000 && hub.busy();++i)juce::Thread::sleep(10);
+        expect(!hub.busy(),"snare learning finished on stop");
+        return dub.node->plans.saved();
+    };
+    auto chosen=learn();
+    std::printf("Snare top + separate sample, body matches %d, shift %.3f ms, flip %d\n",
+                chosen.matched,chosen.phase.advance*1000,int(chosen.phase.invert));
+    expect(chosen.matched>=5 && chosen.phase.invert && std::abs(chosen.phase.advance*sr-91)<36,"snare top and layer");
+    auto normal=render(dub,host,b);
+    snapshot(dub);
+    hub.flip(dub.node);
+    auto flipped=render(dub,host,b);
+    for(int i=0;i<frames;++i)expect(flipped[i]==-normal[i],"manual flip preserves timing");
+    juce::MemoryBlock bytes;dub.getStateInformation(bytes);
+    expect(bytes.getSize()==51,"legacy state layout");
+    hub.flip(dub.node);
+    dub.setStateInformation(bytes.getData(),int(bytes.getSize()));
+    expect(render(dub,host,b)==flipped && dub.node->plans.saved().matched==chosen.matched,"manual flip recall");
+    for(auto& v:b)v=-v;
+    auto opposite=learn();
+    expect(!opposite.phase.invert && opposite.phase.advance==chosen.phase.advance &&
+           render(dub,host,b)==normal,"upstream polarity reversal, invariant output");
+    b=silent;
+    auto dry=learn();
+    expect(!dry.valid() && dry.phase.issue==ba::PhaseIssue::track,"input diagnostics");
+    hub.flip(dub.node);
+    auto trial=render(dub,host,a);
+    for(int i=latency;i<frames;++i)expect(trial[i]==-a[i-latency],"manual polarity without match");
+    std::puts("Upstream reversal, manual polarity, silent input and session compatibility passed");
+}
+#endif
 }
 
-int main() {
-    juce::ScopedJuceInitialiser_GUI init;
+static void groupCapture() {
     Playhead host;
     Effect guide,dub,silent,other;
     for(auto* p:{&guide,&dub,&silent,&other})prepare(*p,host);
@@ -189,4 +256,12 @@ int main() {
     expect(dub.node->guide && !guide.node->guide && !recalled.node->plans.saved().valid(),
            "guide change clears old plan");
     std::puts("Group capture, guide, silent rejection, render, audition, bypass and recall passed");
+}
+int main() {
+    juce::ScopedJuceInitialiser_GUI init;
+    groupCapture();
+   #if !BA_VOCAL
+    layerCapture();
+   #endif
+    return 0;
 }

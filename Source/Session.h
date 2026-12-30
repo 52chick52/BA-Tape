@@ -90,17 +90,19 @@ using Ptr=std::shared_ptr<Node>;
 using List=std::vector<Ptr>;
 
 inline Plan compare(const Capture& a,const Capture& b) {
-    if(a.badClock||b.badClock||a.rate<=0||a.rate!=b.rate||a.stride!=b.stride) return {};
+    auto failure=[](PhaseIssue why) { Plan p;p.phase.issue=why;return p; };
+    if(!b.used && !b.badClock)return failure(PhaseIssue::track);
+    if(a.badClock||b.badClock||a.rate<=0||a.rate!=b.rate||a.stride!=b.stride) return failure(PhaseIssue::clock);
     int64_t start=std::max(a.first,b.first);
     auto left=(start-a.first)/a.stride,right=(start-b.first)/a.stride;
-    if(left>=a.used||right>=b.used)return {};
+    if(left>=a.used||right>=b.used)return failure(PhaseIssue::clock);
     int len=int(std::min(a.used-left,b.used-right));
     auto rate=a.rate/a.stride;
     auto x=a.mono.data()+left,y=b.mono.data()+right;
    #if BA_VOCAL
     return buildPlan(chants(x,y,len,rate),y,len,rate,start/a.rate);
    #else
-    Plan p;p.phase=drums(x,y,len,rate);return p;
+    Plan p;p.phase=drums(x,y,len,rate);p.matched=p.phase.layers;return p;
    #endif
 }
 
@@ -208,6 +210,13 @@ struct Hub {
     }
     void amount(const Ptr& node,int strength) {
         if(!busy())for(auto& n:members(node->group)) {n->strength=strength;++n->revision;}
+    }
+    void flip(const Ptr& node) {
+        if(gang||busy()||node->guide||!node->enabled)return;
+        std::lock_guard<std::mutex> lock(node->state);
+        auto p=node->plans.saved();
+        p.phase.invert=!p.phase.invert;
+        node->plans.publish(p);++node->revision;
     }
     void learn(const Ptr& node) {
         if(busy())return;
