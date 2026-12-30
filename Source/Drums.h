@@ -1,5 +1,6 @@
 #pragma once
 #include "Types.h"
+#include "Rotation.h"
 #include <algorithm>
 #include <cmath>
 #include <complex>
@@ -284,39 +285,8 @@ struct Body {
 };
 
 struct Pair { int guide,layer; double lag; };
-inline Phase layerMatch(const float* guide,const float* layer,int n,double sr,
-                        const std::vector<int>& hits) {
-    const auto refs=attacks(guide,n,sr,96);
-    if(refs.empty())return failed(PhaseIssue::guide);
-    std::vector<Pair> pairs;
-    std::vector<double> offsets;
-    for(int i:hits) {
-        int g=*std::min_element(refs.begin(),refs.end(),[&](int x,int y){return std::abs(x-i)<std::abs(y-i);});
-        if(std::abs(g-i)>.026*sr) continue;
-        int a=edge(guide,n,g,sr), b=edge(layer,n,i,sr);
-        if(std::abs(b-a)>.0205*sr) continue;
-        pairs.push_back({a,b,double(b-a)});
-        offsets.push_back(b-a);
-    }
-    if(pairs.empty() || 5*pairs.size()<3*hits.size()) return failed(PhaseIssue::attacks);
-    // Require an actual decaying hit before accepting a one-hit loop.
-    if(pairs.size()==1) {
-        auto decays=[&](const float* x,int at) {
-            int hop=int(.020*sr);
-            if(at+4*hop>n)return false;
-            double early=0,late=0;
-            for(int k=0;k<hop;++k){
-                early+=double(x[at+k])*x[at+k];
-                late+=double(x[at+k+3*hop])*x[at+k+3*hop];
-            }
-            return late<.55*early;
-        };
-        if(!decays(guide,pairs.front().guide) || !decays(layer,pairs.front().layer))
-            return failed(PhaseIssue::attacks);
-    }
-    const double onset=middle(offsets);
-    if(std::abs(onset)>.020*sr) return failed(PhaseIssue::attacks);
-
+inline Phase matchBody(const float* guide,const float* layer,int n,double sr,
+                       const std::vector<Pair>& pairs,const std::vector<int>& hits,double onset) {
     // Search a short interval around the attacks. Search the same global
     // offset for all hits, never line up an unrelated cycle several ms away.
     const int stride=std::max(1,int(std::round(sr/12000)));
@@ -370,6 +340,53 @@ inline Phase layerMatch(const float* guide,const float* layer,int n,double sr,
     return {float(std::clamp(lag,-.020,.020)),chosen<0,
             float(std::clamp(.3+.65*std::abs(chosen),.5,.95)),support};
 }
+ } // namespace drum_detail
+} // namespace ba
+#include "Resonance.h"
+
+namespace ba {
+namespace drum_detail {
+inline Phase layerMatch(const float* guide,const float* layer,int n,double sr,
+                        const std::vector<int>& hits,Phase mic={}) {
+    auto miss=[&](PhaseIssue why) {return mic.confidence>0?mic:failed(why);};
+    const auto refs=attacks(guide,n,sr,96);
+    if(refs.empty())return miss(PhaseIssue::guide);
+    std::vector<Pair> pairs;
+    std::vector<double> offsets;
+    for(int i:hits) {
+        int g=*std::min_element(refs.begin(),refs.end(),[&](int x,int y){return std::abs(x-i)<std::abs(y-i);});
+        if(std::abs(g-i)>.026*sr) continue;
+        int a=edge(guide,n,g,sr), b=edge(layer,n,i,sr);
+        if(std::abs(b-a)>.0205*sr) continue;
+        pairs.push_back({a,b,double(b-a)});
+        offsets.push_back(b-a);
+    }
+    if(pairs.empty() || 5*pairs.size()<3*hits.size()) return miss(PhaseIssue::attacks);
+    // Require an actual decaying hit before accepting a one-hit loop.
+    if(pairs.size()==1) {
+        auto decays=[&](const float* x,int at) {
+            int hop=int(.020*sr);
+            if(at+4*hop>n)return false;
+            double early=0,late=0;
+            for(int k=0;k<hop;++k){
+                early+=double(x[at+k])*x[at+k];
+                late+=double(x[at+k+3*hop])*x[at+k+3*hop];
+            }
+            return late<.55*early;
+        };
+        if(!decays(guide,pairs.front().guide) || !decays(layer,pairs.front().layer))
+            return miss(PhaseIssue::attacks);
+    }
+    const double onset=middle(offsets);
+    if(std::abs(onset)>.020*sr) return miss(PhaseIssue::attacks);
+
+    Phase initial=mic;
+    if(mic.confidence<.72f) {
+        auto body=matchBody(guide,layer,n,sr,pairs,hits,onset);
+        if(!mic.confidence || (body.confidence>=.70f && body.layers>=3)) initial=body;
+    }
+    return resonance(guide,layer,n,sr,pairs,onset,initial);
+}
 } // namespace drum_detail
 
 inline Phase drums(const float* guide,const float* follower,int samples,double rate) {
@@ -378,11 +395,6 @@ inline Phase drums(const float* guide,const float* follower,int samples,double r
     const auto selected=drum_detail::attacks(follower,samples,rate);
     if(selected.empty())return drum_detail::failed(PhaseIssue::track);
     auto mic=micMatch(guide,follower,samples,rate,selected);
-    if(mic.confidence>=.72f)return mic;
-    // A weak broadband match can lock to a later cycle of a different
-    // snare. Prefer the onset-anchored body fit if its evidence is strong.
-    auto layer=drum_detail::layerMatch(guide,follower,samples,rate,selected);
-    if(mic.confidence>0 && (layer.confidence<.70f || layer.layers<3))return mic;
-    return layer;
+    return drum_detail::layerMatch(guide,follower,samples,rate,selected,mic);
 }
 } // namespace ba

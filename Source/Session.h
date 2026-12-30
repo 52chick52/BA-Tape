@@ -216,6 +216,8 @@ struct Hub {
         std::lock_guard<std::mutex> lock(node->state);
         auto p=node->plans.saved();
         p.phase.invert=!p.phase.invert;
+        p.phase.after=-p.phase.after;
+        for(auto& point:p.phase.plot)point.aligned=-point.aligned;
         node->plans.publish(p);++node->revision;
     }
     void learn(const Ptr& node) {

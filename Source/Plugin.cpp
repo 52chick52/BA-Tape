@@ -50,6 +50,8 @@ struct Processor final : AudioProcessor, private Timer {
 
     // Recall only the correction map. No PCM or other tracks' data are saved.
     static constexpr int stateID=gang?0x474e4701:0x50485301;
+    static constexpr int bodyID=0x42445901;
+    static constexpr int bodyBytes=20+12*Phase::points;
     void getStateInformation(MemoryBlock& bytes) override {
         std::lock_guard<std::mutex> lock(node->state);
         auto p=node->plans.saved();
@@ -60,6 +62,11 @@ struct Processor final : AudioProcessor, private Timer {
         s.writeFloat(p.phase.advance);s.writeBool(p.phase.invert);s.writeFloat(p.phase.confidence);
         s.writeInt(p.matched);s.writeFloat(p.average);s.writeInt(p.count);
         for(int i=0;i<p.count;i++) {s.writeFloat(p.moves[i].at);s.writeFloat(p.moves[i].advance);}
+        if(!gang && p.phase.bodyHz>0) {
+            s.writeInt(bodyID);s.writeFloat(p.phase.bodyHz);s.writeFloat(p.phase.poleHz);
+            s.writeFloat(p.phase.before);s.writeFloat(p.phase.after);
+            for(auto x:p.phase.plot) {s.writeFloat(x.solo);s.writeFloat(x.original);s.writeFloat(x.aligned);}
+        }
     }
     void setStateInformation(const void* bytes,int length) override {
         if(!bytes||length<51)return;
@@ -73,11 +80,25 @@ struct Processor final : AudioProcessor, private Timer {
         p.phase.advance=s.readFloat();p.phase.invert=s.readBool();p.phase.confidence=s.readFloat();
         p.matched=s.readInt();p.average=s.readFloat();p.count=s.readInt();
         if(group<0||group>3||amount<0||amount>100||p.count<0||p.count>maxMoves
-           ||s.getNumBytesRemaining()!=8*p.count||p.matched<0||p.matched>maxMoves
+           ||p.matched<0||p.matched>maxMoves
            ||!(std::abs(p.origin)<1.e9 && p.span>=0 && p.span<=duration(gang)+.001
                 && std::abs(p.phase.advance)<=.02001 && p.phase.confidence>=0 && p.phase.confidence<=1
                 && p.average>=0 && p.average<.141)
            ||(gang?p.phase.confidence!=0:p.count!=0))return;
+        bool extended=!gang && s.getNumBytesRemaining()==bodyBytes;
+        if(!extended && s.getNumBytesRemaining()!=8*p.count)return;
+        if(extended) {
+            if(s.readInt()!=bodyID)return;
+            auto& q=p.phase;
+            q.bodyHz=s.readFloat();q.poleHz=s.readFloat();q.before=s.readFloat();q.after=s.readFloat();
+            if(!(q.confidence>0 && q.bodyHz>=70 && q.bodyHz<=400 &&
+                 (q.poleHz==0 || (q.poleHz>=55 && q.poleHz<=650)) &&
+                 std::abs(q.before)<=1 && std::abs(q.after)<=1))return;
+            for(auto& pt:q.plot) {
+                pt={s.readFloat(),s.readFloat(),s.readFloat()};
+                if(!(pt.solo>=0 && pt.solo<=1.001 && std::abs(pt.original)<=1.001 && std::abs(pt.aligned)<=1.001))return;
+            }
+        }
         for(int i=0;i<p.count;++i) {
             auto& m=p.moves[i];m.at=s.readFloat();m.advance=s.readFloat();
             if(!(m.at>=0 && m.at<p.span && std::abs(m.advance)<=.14001 &&

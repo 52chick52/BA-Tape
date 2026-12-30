@@ -1,5 +1,6 @@
 #pragma once
 #include "Types.h"
+#include "Rotation.h"
 #include <algorithm>
 #include <cmath>
 #include <array>
@@ -137,6 +138,12 @@ struct Tap {
     int distance=0;
     float sign=1,coeff[16]{};
     bool fractional=false;
+    Rotation rot;
+    Rotation::State channel[2]{};
+    float output(const float* ring,int write,int mask,int c) {
+        auto x=read(ring,write,mask);
+        return rot.hz>0 ? channel[c].step(rot,x) : x;
+    }
     void set(float samples, bool invert, int latency, bool precise) {
         sign=invert?-1.f:1.f;
         int ip=int(std::round(samples));
@@ -180,12 +187,14 @@ struct Player {
         for(auto& r:ring) std::fill(r.begin(),r.end(),0);
         first=true;fade=0;write=0;
     }
-    void set(float seconds,bool inv) {
+    void set(float seconds,bool inv,float pole=0) {
         float samples=seconds*float(rate);
-        if (first || (fade==0 && (requested!=samples || (tap.sign<0)!=inv))) {
+        if (first || (fade==0 && (requested!=samples || (tap.sign<0)!=inv || tap.rot.hz!=pole))) {
             previous=tap;
             requested=samples;
             tap.set(samples,inv,latency,!vocal);
+            tap.rot.prepare(rate,pole);
+            for(auto& channel:tap.channel) channel={};
             fade=first?0:len;
             first=false;
         }
@@ -203,7 +212,7 @@ struct Player {
                 inv=p.phase.invert;
             }
             if(mapped && next>0 && t<p.span) a=p.moves[next-1].advance*amount;
-            set(a,inv);
+            set(a,inv,!vocal && amount>0 && p.phase.confidence>0 ? p.phase.poleHz : 0);
         };
         target(t0);
         int transition=n;
@@ -227,8 +236,8 @@ struct Player {
             }
             for(int c=0;c<nc;c++){
                 auto* r=ring[c].data();r[write]=buf[c][i];
-                float v=bypass?r[(write-latency)&mask]:tap.read(r,write,mask);
-                if(!bypass&&fade) v+=f*(previous.read(r,write,mask)-v);
+                float v=bypass?r[(write-latency)&mask]:tap.output(r,write,mask,c);
+                if(!bypass&&fade) v+=f*(previous.output(r,write,mask,c)-v);
                 buf[c][i]=v;
             }
             if(fade && !--fade) target(t0+i/rate);

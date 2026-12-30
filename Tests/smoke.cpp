@@ -156,7 +156,10 @@ void layerCapture() {
     auto flipped=render(dub,host,b);
     for(int i=0;i<frames;++i)expect(flipped[i]==-normal[i],"manual flip preserves timing");
     juce::MemoryBlock bytes;dub.getStateInformation(bytes);
-    expect(bytes.getSize()==51,"legacy state layout");
+    expect(bytes.getSize()==51 || bytes.getSize()==51+Effect::bodyBytes,"state layout");
+    dub.setStateInformation(bytes.getData(),51);
+    expect(dub.node->plans.saved().phase.advance==chosen.phase.advance &&
+           dub.node->plans.saved().phase.poleHz==0,"legacy 51-byte state accepted");
     hub.flip(dub.node);
     dub.setStateInformation(bytes.getData(),int(bytes.getSize()));
     expect(render(dub,host,b)==flipped && dub.node->plans.saved().matched==chosen.matched,"manual flip recall");
@@ -171,6 +174,32 @@ void layerCapture() {
     auto trial=render(dub,host,a);
     for(int i=latency;i<frames;++i)expect(trial[i]==-a[i-latency],"manual polarity without match");
     std::puts("Upstream reversal, manual polarity, silent input and session compatibility passed");
+    // Already aligned leading spikes with an opposed body. Verify AU session
+    // round trip, display and output together with the new active filter.
+    a=silent;b=silent;
+    for(int when:times) {
+        std::mt19937 attack(when);
+        for(int k=0;k<sr/7;++k) {
+            double t=double(k)/sr;
+            double snap=.45*(attack()*(2./4294967296.)-1.)*std::exp(-500*t);
+            double ring=.35*(1-std::exp(-220*t))*std::exp(-26*t);
+            double angle=6.28318530718*201*t;
+            a[when*48+k]=float(snap+ring*std::sin(angle));
+            b[when*48+k]=float(snap+.83*ring*std::sin(angle+1.96));
+        }
+    }
+    auto body=learn();
+    expect(body.phase.poleHz>0 && std::abs(body.phase.bodyHz-201)<10 && !body.phase.invert,"body frequency and rotation");
+    expect(body.phase.before<0 && body.phase.after>.7,"detected and corrected cancellation");
+    auto rotated=render(dub,host,b);
+    dub.getStateInformation(bytes);
+    expect(bytes.getSize()==51+Effect::bodyBytes,"extended state size");
+    hub.flip(dub.node);
+    dub.setStateInformation(bytes.getData(),int(bytes.getSize()));
+    expect(render(dub,host,b)==rotated && dub.node->plans.saved().phase.poleHz==body.phase.poleHz,"rotation recall");
+    snapshot(dub);
+    std::printf("Phase rotation saved and recalled, body %.1f Hz, shift %.3f ms, interaction %+.3f to %+.3f\n",
+                body.phase.bodyHz,1000*body.phase.advance,body.phase.before,body.phase.after);
 }
 #endif
 }

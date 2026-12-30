@@ -41,9 +41,10 @@ struct Row {
 };
 struct ListView final:Component {
     std::vector<Row> rows;
+    Phase body{};
     int offset=0;
     void update(List group,const Ptr& node) {
-        rows.clear();
+        rows.clear();body={};
         std::stable_sort(group.begin(),group.end(),[](auto& a,auto& b){return a->guide && !b->guide;});
         int idx=0;
         for(auto& n:group) {
@@ -58,6 +59,7 @@ struct ListView final:Component {
                 auto p=n->plans.saved();
                 if(p.valid()) {
                     r.hit=true;
+                    if(!gang && group.size()==2)body=p.phase;
                     float a=gang?.01f*n->strength.load():1;
                     if(gang) {
                         r.ms=p.average*1000*a;
@@ -87,6 +89,37 @@ struct ListView final:Component {
             rows.push_back(std::move(r));
         }
         offset=std::clamp(idx-2,0,std::max(0,int(rows.size())-4));repaint();
+    }
+    void drawBody(Graphics& g) const {
+        // Estimated spectra of the sum at the two plug-in inputs. The two
+        // curves share a single dB scale and come from the last capture.
+        const auto x=[](float hz){return 182.f+(hz-60)*410.f/340.f;};
+        for(float f:{100.f,200.f,300.f,400.f}) {
+            g.setColour(edge);g.drawVerticalLine(int(x(f)),108,155);
+            label(g,String(int(f)),{x(f)-19,155,38,17},12,sub,middle);
+        }
+        g.setColour(light.withAlpha(.48f));g.drawVerticalLine(int(x(body.bodyHz)),106,155);
+        auto line=[&](bool aligned,Colour colour){
+            Path path;
+            for(int i=0;i<Phase::points;++i) {
+                const auto& p=body.plot[i];
+                float energy=p.solo+(aligned?p.aligned:p.original);
+                float y=108.f+1.45f*std::clamp(-10*std::log10(std::max(1.e-6f,.5f*energy)),0.f,32.f);
+                if(i==0)path.startNewSubPath(x(60),y);
+                else path.lineTo(x(60.f+10*i),y);
+            }
+            g.setColour(colour);g.strokePath(path,PathStrokeType(1.9f,PathStrokeType::curved));
+        };
+        line(false,alert);line(true,accent);
+        float delta=10.f*std::log10(std::max(.0001f,1+body.after)/std::max(.0001f,1+body.before));
+        if(std::abs(delta)<.05f)delta=0;
+        label(g,"BODY  /  "+String(int(std::round(body.bodyHz)))+" Hz",{16,107,156,23},14,sub);
+        label(g,(delta>0?String("+"):String())+String(delta,1)+" dB",{16,129,154,31},22,delta<0?alert:accent);
+        for(int i=0;i<2;++i){
+            float y=116.f+23*i;
+            box(g,{614,y+8,16,2.5f},i?accent:alert,1);
+            label(g,i?"Aligned":"Original",{638,y,89,20},14,light);
+        }
     }
     void mouseWheelMove(const MouseEvent&,const MouseWheelDetails& d) override {
         offset=std::clamp(offset+(d.deltaY<0?1:-1),0,std::max(0,int(rows.size())-4));repaint();
@@ -122,6 +155,7 @@ struct ListView final:Component {
             label(g,r.result,{458,y,144,34},15.8f,r.hit?accent:(r.issue||r.result=="No match")?alert:light);
             label(g,r.note,{605,y,115,34},15.4f,r.note=="Flipped"?alert:sub);
         }
+        if(body.bodyHz>0)drawBody(g);
         if(rows.size()>4){
             float unit=146.f/float(rows.size());
             box(g,{732,29,3,146},edge,1);
@@ -249,6 +283,19 @@ struct Face final:Component, private Timer {
                 }
             }
             if(!n->guide)foot="Flip polarity affects this track only. Learn again replaces the setting.";
+            if(size==2 && hits) {
+                auto pair=n->guide ? (v.front()==n?v.back():v.front()) : n;
+                auto p=pair->plans.saved();
+                if(p.phase.bodyHz>0) {
+                    if(n->enabled){
+                        title=p.phase.poleHz>0?"Body phase rotated":"Body checked";
+                        description=p.phase.poleHz>0?"Phase rotation targets the ringing part of the drum. Compare in mono.":
+                            "Compare the two tracks together. No extra phase rotation is active.";
+                        if(p.phase.after<-.12f) description="The body still cancels. Compare polarity on the sample track.";
+                    }
+                    foot="Body shows the estimated change in the sum at the two inputs, before Logic faders.";
+                }
+            }
         }
         view.setVisible(!setup);if(!setup)view.update(v,n);repaint();
     }

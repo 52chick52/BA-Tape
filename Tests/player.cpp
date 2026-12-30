@@ -123,11 +123,12 @@ void publicationTest() {
     plans.release();
     check(plans.saved().phase.advance==p.phase.advance,"save latest plan");
 }
-void benchmark(bool gang,int voices,int channels) {
+void benchmark(bool gang,int voices,int channels,bool rotate=false) {
     constexpr int rate=48000,block=128;
     ba::Plan plan;
     plan.span=1;
     plan.phase={float(-107.28/rate),true,1};
+    if(rotate)plan.phase.poleHz=215;
     for(int i=0;i<7;++i) plan.moves[plan.count++]={.12f*i,(i%2?.024f:-.015f)};
     std::vector<ba::Player> players(voices);
     for(auto& p:players) p.prepare(rate,gang);
@@ -146,7 +147,7 @@ void benchmark(bool gang,int voices,int channels) {
     for(float v:data) energy+=double(v)*v;
     check(energy>0 && std::isfinite(energy),"benchmark output");
     std::printf("%s %d x %s 1 s audio, 48 kHz, 128 frames: %.3f ms CPU, %.3f%% of one core\n",
-        gang?"Gang":"Phase",voices,channels==1?"mono":"stereo",seconds*1000,seconds*100);
+        gang?"Gang":rotate?"Phase + rotation":"Phase",voices,channels==1?"mono":"stereo",seconds*1000,seconds*100);
 }
 }
 int main() {
@@ -165,5 +166,7 @@ int main() {
         benchmark(gang,1,2);
         benchmark(gang,24,1);
     }
+    benchmark(false,1,2,true);
+    benchmark(false,24,1,true);
     std::puts("Playback checks passed.");
 }
