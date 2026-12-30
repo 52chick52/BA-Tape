@@ -1,0 +1,107 @@
+name: BA Phase alternate Mac check
+on:
+  workflow_dispatch:
+  push:
+    branches: [ba-align-build]
+    paths: ['.github/workflows/phase-compat.yml']
+permissions:
+  contents: read
+concurrency:
+  group: ba-phase-compat-${{ github.ref }}
+  cancel-in-progress: false
+jobs:
+  package:
+    runs-on: macos-26
+    timeout-minutes: 40
+    defaults:
+      run:
+        shell: bash
+    env:
+      CMAKE_BUILD_PARALLEL_LEVEL: '3'
+      MACOSX_DEPLOYMENT_TARGET: '12.0'
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - name: Check Mac architecture and Intel execution support
+        run: |
+          {
+            echo "Build hardware: $(uname -m)"
+            sw_vers
+            xcodebuild -version
+            cmake --version
+          } | tee environment.txt
+          if arch -x86_64 /usr/bin/true; then
+            echo "ARCHS=x86_64" >> "$GITHUB_ENV"
+            echo "TEST_ARCH=x86_64" >> "$GITHUB_ENV"
+            echo "Testing Intel binaries under Rosetta" | tee -a environment.txt
+          else
+            echo "ARCHS=arm64;x86_64" >> "$GITHUB_ENV"
+            echo "TEST_ARCH=arm64" >> "$GITHUB_ENV"
+            echo "Testing universal components in native ARM mode only" | tee -a environment.txt
+          fi
+      - name: Run DSP tests
+        run: |
+          cmake -S . -B dsp -DPLUGIN=OFF -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES="$TEST_ARCH" -DCMAKE_OSX_DEPLOYMENT_TARGET=12.0
+          cmake --build dsp --parallel 3
+          ctest --test-dir dsp -C Release --output-on-failure -V 2>&1 | tee core.log
+      - name: Build BA Phase including the Intel slice
+        run: |
+          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES="$ARCHS" -DCMAKE_OSX_DEPLOYMENT_TARGET=12.0
+          cmake --build build --config Release --target BAPhase_AU --parallel 3
+      - name: Test Phase and capture the editor
+        run: |
+          cmake --build build --config Release --target phasecheck --parallel 3
+          ./build/phasecheck 2>&1 | tee phasecheck.txt
+          test -s Phase.png
+      - name: Sign locally, create and inspect the Phase installer
+        run: |
+          au="build/BAPhase_artefacts/Release/AU/BA Phase.component"
+          codesign --force --deep --sign - "$au"
+          lipo "$au/Contents/MacOS/BA Phase" -archs
+          bash Package.sh build phase 2>&1 | tee package.log
+      - name: Install Phase and run Apple AU validation
+        run: |
+          test ! -d "$HOME/Library/Audio/Plug-Ins/Components/BA Phase.component"
+          sudo installer -pkg BA-Phase-Intel.pkg -target / 2>&1 | tee -a package.log
+          pkgutil --pkg-info audio.ba.phase.pkg | tee -a package.log
+          au="/Library/Audio/Plug-Ins/Components/BA Phase.component"
+          codesign --verify --strict "$au"
+          cmp "$au/Contents/MacOS/BA Phase" "build/BAPhase_artefacts/Release/AU/BA Phase.component/Contents/MacOS/BA Phase"
+          killall -9 AudioComponentRegistrar || true
+          sleep 3
+          arch -"$TEST_ARCH" /usr/bin/auval -v aufx BaPh BaAu 2>&1 | tee auval-BaPh.txt
+          grep -q 'AU VALIDATION SUCCEEDED' auval-BaPh.txt
+      - name: Render the registered Phase Audio Unit in mono and stereo
+        run: |
+          clang++ -arch "$TEST_ARCH" -std=c++17 -O2 Tests/InstalledAU.cpp -framework AudioToolbox -framework CoreFoundation -o installed-test
+          ./installed-test phase 2>&1 | tee render.txt
+          shasum -a 256 -c SHA256SUMS.txt
+      - uses: actions/upload-artifact@v6
+        with:
+          name: BA-Phase-Alternate
+          path: |
+            BA-Phase-Intel.pkg
+            SHA256SUMS.txt
+            auval-BaPh.txt
+            core.log
+            package.log
+            render.txt
+            environment.txt
+            phasecheck.txt
+            Phase.png
+          if-no-files-found: error
+      - name: Preserve diagnostics on failure
+        if: failure()
+        uses: actions/upload-artifact@v6
+        with:
+          name: BA-Phase-Diagnostics
+          path: |
+            auval-BaPh.txt
+            core.log
+            package.log
+            render.txt
+            environment.txt
+            phasecheck.txt
+            Phase.png
+          if-no-files-found: ignore
