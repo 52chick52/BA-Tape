@@ -2,7 +2,9 @@
 
 Two mono and stereo Audio Units for Intel Macs on the independent `ba-align-build` branch. The BA Tape and BA Clip branches are separate. This is an early build for checking against real sessions.
 
-**BA Phase 0.1.1 is awaiting a Mac build.** The new snare detector, diagnostics and manual polarity switch are in this branch. They passed local DSP and JUCE processor tests. GitHub could not assign a macOS runner. The previous installer below still contains BA Phase 0.1.0 and does not include these changes.
+**[Download BA Phase 0.1.1 for Intel Mac](https://github.com/52chick52/BA-Tape/releases/download/phase-v0.1.1-pkg/BA-Phase-Intel.pkg)** · [Apple validation and test reports](https://github.com/52chick52/BA-Tape/releases/tag/phase-v0.1.1-pkg)
+
+This updates BA Phase only and leaves BA Gang in place. If you want both plug-ins on a new system, install the original pair first and this update second. Check for **0.1.1** in the Phase window. Existing sessions need a new learning pass for body correction.
 
 **[Original pair including BA Gang 0.1.0](https://github.com/52chick52/BA-Tape/releases/download/align-v0.1.0-pkg/BA-Align-Intel.pkg)** &nbsp; · &nbsp; [Illustrated Logic guide](BA-Align-Logic-Guide.pdf) &nbsp; · &nbsp; [Release and test reports](https://github.com/52chick52/BA-Tape/releases/tag/align-v0.1.0-pkg)
 
@@ -14,7 +16,17 @@ Quit Logic, open the package, then reopen Logic. Look under **Audio FX → Audio
 2. Select **Make guide** on the top mic. Click **Learn group** or **Learn again** once on either track. Play a section with several clear shared hits and stop, or let it learn for 12 seconds. The sample should start within 20 ms of the top mic.
 3. Replay in mono. **Original** and **Aligned** switch the group together. On the sample, **Flip polarity** or **Undo flip** reverses the sign while keeping the current offset. A new learning pass replaces that choice. Save the Logic project.
 
-**Waveform matched** indicates consistent timing and polarity across the waveforms. **Drum body matched** means the plug-in paired the attacks and looked for the delay and polarity that help the body of the hits add together. It uses a band-limited copy only for analysis. The output signal gets a fixed delay and optional polarity reversal across the entire track. If the samples move around from hit to hit or have different tunings, no single setting can make them agree at every frequency.
+### Finding a missing snare fundamental
+
+Check the snare bus in mono with bus processing bypassed. Compare the top mic alone against the two sounds together. A fall at the same frequency when you add the sample suggests cancellation. A hole on the top mic alone has another cause. A relative dip on a normalized graph does not prove cancellation.
+
+When two tracks are linked and the capture has a repeatable low resonance, **Body** shows the estimated change in the sum near that resonance. Amber is the original pair. Mint is the aligned pair. The curves use the same scale over 60 to 400 Hz. The reading is based on the mono sum of the two **plug-in inputs** from the last pass. It excludes downstream processing, panning and Logic faders. Put gain adjustments before the plug-ins and run Learn again for the closest comparison. Listen to the actual bus as the final check.
+
+- **Waveform matched** or **Drum body matched** indicates a match using the broadband waveform or the paired attacks and low-frequency body.
+- **Body checked** means timing and polarity were enough or there was no clear benefit from an additional rotation.
+- **Body phase rotated** means the plug-in applied a fixed all-pass filter on the follower. It adjusts the phase around the ringing part of the drum even if the transients already line up. The filter has flat magnitude. It can change how the two tracks add together without boosting the sample with EQ.
+
+If tuning or trigger timing changes between hits, a single correction cannot keep every cycle aligned. A hole in both individual sounds may require a different sample or tuning. Keep the original if you prefer its sound.
 
 - **Check input** or **Check guide** means the detector needs a clearer hit from that input. Check routing and mute status.
 - **Hits differ** means it could not pair the attacks reliably. Check trigger timing, turn Cycle off and try a longer passage.
@@ -32,11 +44,17 @@ Click **Learn group** once, play from just before the passage, and stop at the e
 
 Mix with Logic plug-in latency compensation set to All. Use these on recorded tracks, outside Low Latency Mode. Lookahead is 25 ms for Phase and 160 ms for Gang, including Original, so that tracks can move earlier. Avoid live monitoring through them.
 
-## BA Phase 0.1.1 local checks
+## BA Phase 0.1.1 tests
+
+The Intel package installed on the build Mac. The installed effect passed Apple AU validation and mono and stereo render tests. Installer SHA-256 `8a348420c87916cea57f045c3549c41096c22a92246be672d5c07afd441354fe`
+
+[Fundamental tests](Tests/fundamental.cpp) include aligned clicks with out-of-phase bodies, independent attacks and already aligned controls. The new detector passed 24 of 24 synthetic cases across four sample rates. Tests check actual output summation, the high-frequency attack, all-pass magnitude at eight frequencies and latency-aligned dry output. The playhead and editor tests also check saving and restoring the rotation. Previously saved projects open with their old settings. Learn again to measure the resonance.
+
+In a local test with four recorded snare strikes and a rimshot layer, a polarity flip alone changed power around 230 Hz by -0.07 dB. The learned timing, polarity and rotation together gave +2.27 dB compared with the original blend. The layer on its own changed by less than 0.01 dB in that band. These figures come from one combination, measured across roughly 212 to 249 Hz. They are not a target boost.
 
 The [snare regression](Tests/layers.cpp) uses a varying top mic and a fixed sample, each generated separately with a different pitch, decay and wire noise. It includes timing jitter, early and late offsets, zero offset, reversing either input and reversing both. The first build passed 12 of 48 cases. Version 0.1.1 passed all 48 across 44.1, 48, 96 and 192 kHz and left all eight unrelated controls alone. The [processor test](Tests/smoke.cpp) verifies that flipping the sample upstream and relearning toggles the polarity decision while preserving the corrected output. It also checks the local polarity switch and recall.
 
-Additional local tests used isolated public-domain hits from [Virtuosity Drums](https://github.com/sfzinstruments/virtuosity_drums) and [Sonic Pi](https://github.com/sonic-pi-net/sonic-pi/blob/9b639d4e282561e42375a5529d0459a680eb97f5/etc/samples/README.md). The detector matched seven of eight sample choices against a sequence of four different mic strikes repeated twice with their original onset spacing. One electronic snare had no reliable match. These examples are not a general success rate. No user recordings were used. Logic Pro testing on the target Mac remains outstanding.
+Additional local tests used isolated public-domain hits from [Virtuosity Drums](https://github.com/sfzinstruments/virtuosity_drums) and [Sonic Pi](https://github.com/sonic-pi-net/sonic-pi/blob/9b639d4e282561e42375a5529d0459a680eb97f5/etc/samples/README.md). The earlier layer detector matched seven of eight sample choices against a sequence of four different mic strikes repeated twice with their original onset spacing. One electronic snare had no reliable match. These examples are not a general success rate. No user recordings were used. Logic Pro testing on the target Mac remains outstanding.
 
 ## What the 0.1.0 paired build verified
 
