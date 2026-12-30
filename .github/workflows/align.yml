@@ -1,0 +1,135 @@
+name: BA Align PKG
+on:
+  workflow_dispatch:
+  push:
+    branches: [ba-align-build]
+    paths: ['.github/workflows/align.yml', 'Package.sh', 'CMakeLists.txt', 'Source/**', 'Tests/**']
+permissions:
+  contents: read
+concurrency:
+  group: ba-align-pkg-${{ github.ref }}
+  cancel-in-progress: false
+jobs:
+  package:
+    runs-on: macos-26-intel
+    timeout-minutes: 40
+    defaults:
+      run:
+        shell: bash
+    env:
+      CMAKE_BUILD_PARALLEL_LEVEL: '3'
+      MACOSX_DEPLOYMENT_TARGET: '12.0'
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - name: Check the native Intel environment
+        run: |
+          {
+            echo "Build hardware: $(uname -m)"
+            sw_vers
+            xcodebuild -version
+            cmake --version
+          } | tee environment.txt
+          test "$(uname -m)" = x86_64
+      - name: Run Intel DSP tests
+        run: |
+          cmake -S . -B dsp -DPLUGIN=OFF -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES=x86_64 -DCMAKE_OSX_DEPLOYMENT_TARGET=12.0
+          cmake --build dsp --parallel 3
+          ctest --test-dir dsp -C Release --output-on-failure -V 2>&1 | tee core.log
+      - name: Configure JUCE 8.0.6 and build both x86_64 Audio Units
+        run: |
+          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES=x86_64 -DCMAKE_OSX_DEPLOYMENT_TARGET=12.0
+          cmake --build build --config Release --target BAPhase_AU BAGang_AU --parallel 3
+      - name: Test both processors and capture their editors
+        run: |
+          cmake --build build --config Release --target phasecheck gangcheck --parallel 3
+          ./build/phasecheck 2>&1 | tee phasecheck.txt
+          test -s Phase.png
+          ./build/gangcheck 2>&1 | tee gangcheck.txt
+          test -s Gang.png
+      - name: Sign locally, create and inspect the combined installer
+        run: |
+          for name in Phase Gang; do
+            au="build/BA${name}_artefacts/Release/AU/BA $name.component"
+            codesign --force --deep --sign - "$au"
+            lipo "$au/Contents/MacOS/BA $name" -archs
+          done
+          bash Package.sh 2>&1 | tee package.log
+      - name: Install both effects and run Apple AU validation
+        run: |
+          for name in Phase Gang; do
+            test ! -d "$HOME/Library/Audio/Plug-Ins/Components/BA $name.component"
+          done
+          sudo installer -pkg BA-Align-Intel.pkg -target / 2>&1 | tee -a package.log
+          pkgutil --pkg-info audio.ba.align.pkg | tee -a package.log
+          for name in Phase Gang; do
+            au="/Library/Audio/Plug-Ins/Components/BA $name.component"
+            codesign --verify --strict "$au"
+            cmp "$au/Contents/MacOS/BA $name" "build/BA${name}_artefacts/Release/AU/BA $name.component/Contents/MacOS/BA $name"
+          done
+          killall -9 AudioComponentRegistrar || true
+          sleep 3
+          for code in BaPh BaGn; do
+            arch -x86_64 /usr/bin/auval -v aufx "$code" BaAu 2>&1 | tee "auval-$code.txt"
+            grep -q 'AU VALIDATION SUCCEEDED' "auval-$code.txt"
+          done
+      - name: Render both registered Audio Units in mono and stereo
+        run: |
+          clang++ -arch x86_64 -std=c++17 -O2 Tests/InstalledAU.cpp -framework AudioToolbox -framework CoreFoundation -o installed-test
+          ./installed-test 2>&1 | tee render.txt
+          shasum -a 256 -c SHA256SUMS.txt
+      - uses: actions/upload-artifact@v6
+        with:
+          name: BA-Align-Installer
+          path: |
+            BA-Align-Intel.pkg
+            SHA256SUMS.txt
+            auval-BaPh.txt
+            auval-BaGn.txt
+            core.log
+            package.log
+            render.txt
+            environment.txt
+            phasecheck.txt
+            gangcheck.txt
+            Phase.png
+            Gang.png
+          if-no-files-found: error
+      - name: Preserve diagnostics on failure
+        if: failure()
+        uses: actions/upload-artifact@v6
+        with:
+          name: BA-Align-Diagnostics
+          path: |
+            auval-BaPh.txt
+            auval-BaGn.txt
+            core.log
+            package.log
+            render.txt
+            environment.txt
+            phasecheck.txt
+            gangcheck.txt
+            Phase.png
+            Gang.png
+          if-no-files-found: ignore
+  publish:
+    needs: package
+    if: github.repository == '52chick52/BA-Tape' && github.ref == 'refs/heads/ba-align-build'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      actions: read
+    steps:
+      - uses: actions/download-artifact@v6
+        with:
+          name: BA-Align-Installer
+      - name: Publish the verified Intel installer preview
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          sha256sum -c SHA256SUMS.txt
+          gh release create align-v0.1.0-pkg BA-Align-Intel.pkg SHA256SUMS.txt auval-BaPh.txt auval-BaGn.txt render.txt phasecheck.txt gangcheck.txt core.log package.log environment.txt Phase.png Gang.png \
+            --target "$GITHUB_SHA" --prerelease --latest=false --title "BA Phase and BA Gang 0.1.0 · Intel Audio Units" \
+            --notes "Quit Logic, open BA-Align-Intel.pkg, then reopen Logic. Select Audio FX → Audio Units → BA → BA Phase or BA Gang. This Intel build targets macOS 12 or later. Both installed Audio Units passed Apple auval and mono and stereo render checks on the build Mac. The components are ad hoc signed. The installer is unsigned and Apple has not notarized it. Keep macOS security protections enabled. Hands-on testing in Logic Pro is still pending."
