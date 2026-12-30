@@ -1,0 +1,124 @@
+name: BA Align Sequoia checks
+on:
+  workflow_dispatch:
+  push:
+    branches: [ba-align-build]
+    paths: ['.github/workflows/sequoia.yml']
+permissions:
+  contents: read
+concurrency:
+  group: ba-align-sequoia-${{ github.ref }}
+  cancel-in-progress: false
+jobs:
+  package:
+    runs-on: macos-15
+    timeout-minutes: 40
+    defaults:
+      run:
+        shell: bash
+    env:
+      CMAKE_BUILD_PARALLEL_LEVEL: '3'
+      MACOSX_DEPLOYMENT_TARGET: '12.0'
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - name: Check Sequoia and Intel execution support
+        run: |
+          {
+            echo "Build hardware: $(uname -m)"
+            sw_vers
+            xcodebuild -version
+            cmake --version
+          } | tee environment.txt
+          test "$(sw_vers -productVersion | cut -d. -f1)" = 15
+          if arch -x86_64 /usr/bin/true; then
+            echo "ARCHS=x86_64" >> "$GITHUB_ENV"
+            echo "TEST_ARCH=x86_64" >> "$GITHUB_ENV"
+            echo "Testing the Intel binaries on Sequoia" | tee -a environment.txt
+          else
+            echo "ARCHS=arm64;x86_64" >> "$GITHUB_ENV"
+            echo "TEST_ARCH=arm64" >> "$GITHUB_ENV"
+            echo "Testing universal components in native ARM mode only" | tee -a environment.txt
+          fi
+      - name: Run DSP tests on Sequoia
+        run: |
+          cmake -S . -B dsp -DPLUGIN=OFF -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES="$TEST_ARCH" -DCMAKE_OSX_DEPLOYMENT_TARGET=12.0
+          cmake --build dsp --parallel 3
+          ctest --test-dir dsp -C Release --output-on-failure -V 2>&1 | tee core.log
+      - name: Build both Audio Units including Intel code
+        run: |
+          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES="$ARCHS" -DCMAKE_OSX_DEPLOYMENT_TARGET=12.0
+          cmake --build build --config Release --target BAPhase_AU BAGang_AU --parallel 3
+      - name: Test both processors and capture their editors
+        run: |
+          cmake --build build --config Release --target phasecheck gangcheck --parallel 3
+          ./build/phasecheck 2>&1 | tee phasecheck.txt
+          test -s Phase.png
+          ./build/gangcheck 2>&1 | tee gangcheck.txt
+          test -s Gang.png
+      - name: Sign locally, create and inspect the combined installer
+        run: |
+          for name in Phase Gang; do
+            au="build/BA${name}_artefacts/Release/AU/BA $name.component"
+            codesign --force --deep --sign - "$au"
+            lipo "$au/Contents/MacOS/BA $name" -archs
+          done
+          bash Package.sh 2>&1 | tee package.log
+      - name: Install both effects and run Apple AU validation
+        run: |
+          for name in Phase Gang; do
+            test ! -d "$HOME/Library/Audio/Plug-Ins/Components/BA $name.component"
+          done
+          sudo installer -pkg BA-Align-Intel.pkg -target / 2>&1 | tee -a package.log
+          pkgutil --pkg-info audio.ba.align.pkg | tee -a package.log
+          for name in Phase Gang; do
+            au="/Library/Audio/Plug-Ins/Components/BA $name.component"
+            codesign --verify --strict "$au"
+            cmp "$au/Contents/MacOS/BA $name" "build/BA${name}_artefacts/Release/AU/BA $name.component/Contents/MacOS/BA $name"
+          done
+          killall -9 AudioComponentRegistrar || true
+          sleep 3
+          for code in BaPh BaGn; do
+            arch -"$TEST_ARCH" /usr/bin/auval -v aufx "$code" BaAu 2>&1 | tee "auval-$code.txt"
+            grep -q 'AU VALIDATION SUCCEEDED' "auval-$code.txt"
+          done
+      - name: Render both registered Audio Units in mono and stereo
+        run: |
+          clang++ -arch "$TEST_ARCH" -std=c++17 -O2 Tests/InstalledAU.cpp -framework AudioToolbox -framework CoreFoundation -o installed-test
+          ./installed-test 2>&1 | tee render.txt
+          shasum -a 256 -c SHA256SUMS.txt
+      - uses: actions/upload-artifact@v6
+        with:
+          name: BA-Align-Sequoia
+          path: |
+            BA-Align-Intel.pkg
+            SHA256SUMS.txt
+            auval-BaPh.txt
+            auval-BaGn.txt
+            core.log
+            package.log
+            render.txt
+            environment.txt
+            phasecheck.txt
+            gangcheck.txt
+            Phase.png
+            Gang.png
+          if-no-files-found: error
+      - name: Preserve diagnostics on failure
+        if: failure()
+        uses: actions/upload-artifact@v6
+        with:
+          name: BA-Align-Diagnostics
+          path: |
+            auval-BaPh.txt
+            auval-BaGn.txt
+            core.log
+            package.log
+            render.txt
+            environment.txt
+            phasecheck.txt
+            gangcheck.txt
+            Phase.png
+            Gang.png
+          if-no-files-found: ignore
